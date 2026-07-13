@@ -1116,4 +1116,4 @@ window.addEventListener("resize", () => { if (!elements.mapStage.hidden) fitMap(
 if (new URL(location.href).searchParams.has("join")) {
   elements.discordLogin.href = `/api/auth/discord?returnTo=${encodeURIComponent(`${location.pathname}${location.search}${location.hash}`)}`;
 }
-checkAuth();
+export const appReady = checkAuth();
