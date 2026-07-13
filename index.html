@@ -15,16 +15,29 @@
       </div>
       <p class="eyebrow">Solisium field records</p>
       <h1 id="authTitle">TL Boss Tracker</h1>
-      <p class="auth-copy">Choose the shared Indomitable server or a private browser session.</p>
-      <form id="authForm" class="auth-form">
-        <label for="pinInput">Indomitable access PIN</label>
-        <input id="pinInput" name="pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="current-password" required autofocus />
-        <button type="submit">Enter Indomitable</button>
-        <p id="authError" class="auth-error" role="alert"></p>
-      </form>
+      <p class="auth-copy">Track shared timers with your Discord identity or use a private browser session.</p>
+      <a id="discordLogin" class="discord-login" href="/api/auth/discord">Continue with Discord</a>
       <div class="auth-divider"><span>or</span></div>
       <button id="guestLogin" class="guest-login" type="button">Continue as guest</button>
       <p class="guest-copy">Guest timers stay only in this browser and never modify a server.</p>
+      <p id="authError" class="auth-error" role="alert"></p>
+    </section>
+
+    <section id="sessionSetup" class="session-setup" aria-labelledby="setupTitle" hidden>
+      <button id="setupLogout" class="text-button setup-logout" type="button">Log out</button>
+      <div class="setup-profile"><img id="setupAvatar" alt="" /><span id="setupUser"></span></div>
+      <p class="eyebrow">Choose your shared record</p>
+      <h1 id="setupTitle">Set up a session</h1>
+      <p>Create a personal session or join one using a one-time invite.</p>
+      <button id="createSession" class="discord-login" type="button">Create personal session</button>
+      <div class="auth-divider"><span>or</span></div>
+      <form id="joinForm" class="join-form">
+        <label for="joinCode">Invite code</label>
+        <input id="joinCode" name="join" autocomplete="off" required />
+        <button type="submit">Join session</button>
+      </form>
+      <button id="claimLegacy" class="guest-login" type="button" hidden>Claim Indomitable</button>
+      <p id="setupError" class="auth-error" role="alert"></p>
     </section>
 
     <div id="appRoot" hidden>
@@ -34,9 +47,13 @@
           <span><small>Throne and Liberty</small><strong>Boss Tracker</strong></span>
         </a>
         <div class="top-actions">
-          <button id="spawnAlertToggle" class="spawn-alert-toggle" type="button" aria-pressed="false" title="Enable 10 minute spawn alerts">
-            <span aria-hidden="true">♪</span><strong>10m alerts</strong><small>Off</small>
-          </button>
+          <label class="spawn-alert-scope" for="spawnAlertScope"><span>10m alerts</span>
+            <select id="spawnAlertScope" aria-label="Ten minute spawn alert scope">
+              <option value="off">Off</option>
+              <option value="all">All bosses</option>
+              <option value="elite-dungeon">Elite + dungeon</option>
+            </select>
+          </label>
           <div class="notifications">
             <button id="notificationToggle" class="notification-toggle" type="button" aria-expanded="false" aria-controls="notificationPanel" aria-label="Open all tracked boss timers" title="View all tracked boss timers">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg><span class="notification-label">Boss alerts</span><b id="notificationCount">0</b>
@@ -47,7 +64,12 @@
             </section>
           </div>
           <button id="manualRefresh" class="manual-refresh" type="button" title="Refresh shared timers now">↻ <span>Refresh</span></button>
-          <div class="session-chip"><strong id="sessionLabel">Server: Indomitable</strong><button id="switchSession" type="button">Switch session</button></div>
+          <button id="historyToggle" class="manual-refresh" type="button">History</button>
+          <div class="user-profile">
+            <img id="userAvatar" alt="" hidden />
+            <span><strong id="userDisplayName">Guest</strong><small><span id="sessionLabel">This browser</span> · <span id="sessionRole">guest</span></small></span>
+          </div>
+          <div class="session-chip"><button id="switchSession" type="button">Session</button><button id="logout" type="button">Log out</button></div>
         </div>
       </header>
 
@@ -160,6 +182,33 @@
       </main>
       <footer class="app-footer">Made by Muraji</footer>
     </div>
+
+    <dialog id="sessionPanel" class="management-dialog">
+      <form method="dialog" class="dialog-close"><button aria-label="Close session panel">×</button></form>
+      <section id="ownerPanel" hidden>
+        <p class="eyebrow">Owner controls</p>
+        <h2>Manage session</h2>
+        <div class="invite-actions"><button id="generateInvite" type="button">Generate invite link</button><button id="copyInvite" type="button" hidden>Copy link</button></div>
+        <output id="inviteLink" class="invite-link"></output>
+        <h3>Members</h3>
+        <div id="memberList" class="member-list"></div>
+        <button id="deleteSession" class="danger-button" type="button">Delete session</button>
+      </section>
+      <section id="memberPanel" hidden>
+        <p class="eyebrow">Shared session</p>
+        <h2 id="memberSessionName">Session</h2>
+        <p>Your changes and access follow your assigned role.</p>
+        <button id="leaveSession" class="danger-button" type="button">Leave session</button>
+      </section>
+    </dialog>
+
+    <dialog id="historyPanel" class="management-dialog history-dialog">
+      <form method="dialog" class="dialog-close"><button aria-label="Close history">×</button></form>
+      <p class="eyebrow">Session activity</p>
+      <h2>History</h2>
+      <div id="historyList" class="history-list"></div>
+      <button id="loadMoreHistory" type="button" hidden>Load more</button>
+    </dialog>
 
     <dialog id="timeDialog">
       <form method="dialog">

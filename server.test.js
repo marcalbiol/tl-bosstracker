@@ -29,11 +29,12 @@ test("starts on some port and returns it", async () => {
   }
 });
 
-test("renders the PIN gate and Elite-first English tracker shell", async () => {
+test("renders the Discord session gate and Elite-first English tracker shell", async () => {
   const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
   assert.match(html, /<title>TL Boss Tracker<\/title>/);
   assert.match(html, /id="authGate"/);
-  assert.match(html, /id="pinInput"/);
+  assert.match(html, /href="\/api\/auth\/discord"/);
+  assert.doesNotMatch(html, /id="pinInput"|access PIN/);
   assert.match(html, /class="tl-mark"/);
   assert.match(html, /id="eliteView"/);
   assert.match(html, /id="eliteCards"/);
@@ -47,10 +48,14 @@ test("renders the PIN gate and Elite-first English tracker shell", async () => {
   assert.match(html, /Boss alerts/);
   assert.match(html, /id="guestLogin"/);
   assert.match(html, /id="sessionLabel"/);
-  assert.match(html, /Server: Indomitable/);
+  assert.match(html, /id="sessionRole"/);
+  assert.match(html, /id="sessionSetup"/);
+  assert.match(html, /id="ownerPanel"/);
+  assert.match(html, /id="historyPanel"/);
   assert.match(html, /id="toggleSpawnOverlay"/);
   assert.match(html, /Approximate and random/);
   assert.match(html, /Made by Muraji/);
-  assert.doesNotMatch(html, /id="syncState"|id="logout"|Lock tracker/);
+  assert.match(html, /id="logout"/);
+  assert.doesNotMatch(html, /id="syncState"|Lock tracker/);
   assert.doesNotMatch(html, /Desconocido|Introducir hora|Resetear|Próximas|Mundo abierto|Zona seleccionada/);
 });

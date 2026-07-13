@@ -7,14 +7,17 @@ import {
   canRefresh,
   clampNormalMinutes,
   clampZoom,
+  filterAlertRecords,
   formatDuration,
   getAllNotifications,
   getImminentAlerts,
   getNextBosses,
   getNextBossesLabel,
   getRespawnAt,
+  getRoleCapabilities,
+  getSharedCacheKey,
   getStatus,
-  migrateLegacyElites,
+  migrateAlertPreference,
   normalizeEliteRecord,
   normalizeNormalRecord,
   resetNormalRecords,
@@ -23,12 +26,9 @@ import {
 } from "./logic.js";
 import { DUNGEONS, REGIONS, SPAWN_OVERLAYS, ZONES } from "./zones.js";
 
-const serverStorageKey = "tl-boss-tracker-v3";
 const guestStorageKey = "tl-boss-tracker-guest-v1";
 const guestModeKey = "tl-boss-tracker-session-mode";
-const actorKey = "tl-boss-tracker-actor";
 const overlayPreferenceKey = "tl-boss-tracker-spawn-overlay";
-const pendingKey = "tl-boss-tracker-pending-v3";
 const legacyStorageKey = "respawn-atlas-zones-v2";
 const alertPreferenceKey = "tl-boss-tracker-alerts";
 const alertedSpawnKey = "tl-boss-tracker-alerted-spawns";
@@ -36,12 +36,9 @@ const regionKeys = Object.keys(REGIONS);
 const readStorage = (key) => {
   try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch { return {}; }
 };
-let sessionMode = localStorage.getItem(guestModeKey) === "guest" ? "guest" : "server";
-const saved = readStorage(sessionMode === "guest" ? guestStorageKey : serverStorageKey);
+let sessionMode = localStorage.getItem(guestModeKey) === "guest" ? "guest" : "shared";
+const saved = sessionMode === "guest" ? readStorage(guestStorageKey) : {};
 const legacySaved = readStorage(legacyStorageKey);
-const pending = readStorage(pendingKey);
-const actorId = localStorage.getItem(actorKey) || crypto.randomUUID();
-localStorage.setItem(actorKey, actorId);
 let spawnOverlayVisible = localStorage.getItem(overlayPreferenceKey) !== "off";
 const normalizedBossRecord = (boss, value) => normalizeNormalRecord(value, boss.contentType === "dungeon" ? DUNGEON_RESPAWN_MINUTES : null);
 const normalizeOverlayRecord = (region, value) => ({
@@ -57,7 +54,7 @@ const normalizeOverlayRecord = (region, value) => ({
 const normalBosses = [
   ...ZONES.map((item) => ({ ...item, contentType: "zone" })),
   ...DUNGEONS.map((item) => ({ ...item, contentType: "dungeon" }))
-].map((item) => ({ ...item, ...normalizedBossRecord(item, saved[item.id] ?? legacySaved[item.id]) }));
+].map((item) => ({ ...item, ...normalizedBossRecord(item, saved[item.id] ?? (sessionMode === "guest" ? legacySaved[item.id] : undefined)) }));
 
 const eliteTerritories = regionKeys.map((region) => ({
   name: `${REGIONS[region].label} Elite`,
@@ -80,15 +77,22 @@ let timeTarget;
 let lastSharedSyncAt = 0;
 let lastManualRefreshAt = 0;
 let loadingSharedState = false;
-let spawnAlertsEnabled = localStorage.getItem(alertPreferenceKey) === "on";
+let alertPreference = migrateAlertPreference(localStorage.getItem(alertPreferenceKey));
+if (localStorage.getItem(alertPreferenceKey) === "on") localStorage.setItem(alertPreferenceKey, "all");
 let alertedSpawns = new Set(Object.keys(readStorage(alertedSpawnKey)));
 let audioContext;
 let view = { scale: 1, x: 0, y: 0 };
 let overlayEditing = false;
+let currentUser = null;
+let activeSession = null;
+let activeCacheKey = null;
+let confirmedState = {};
+let capabilities = getRoleCapabilities(sessionMode);
+let historyCursor = null;
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
-  authGate: $("#authGate"), authForm: $("#authForm"), guestLogin: $("#guestLogin"), pinInput: $("#pinInput"), authError: $("#authError"), appRoot: $("#appRoot"),
+  authGate: $("#authGate"), discordLogin: $("#discordLogin"), guestLogin: $("#guestLogin"), authError: $("#authError"), sessionSetup: $("#sessionSetup"), setupAvatar: $("#setupAvatar"), setupUser: $("#setupUser"), setupError: $("#setupError"), createSession: $("#createSession"), joinForm: $("#joinForm"), joinCode: $("#joinCode"), claimLegacy: $("#claimLegacy"), setupLogout: $("#setupLogout"), appRoot: $("#appRoot"),
   markers: $("#markers"), spawnOverlay: $("#spawnOverlay"), toggleSpawnOverlay: $("#toggleSpawnOverlay"), editSpawnOverlay: $("#editSpawnOverlay"), restoreSpawnOverlay: $("#restoreSpawnOverlay"), overlayEditor: $("#overlayEditor"), mapImage: $("#mapImage"), mapStage: $("#mapStage"), mapViewport: $("#mapViewport"),
   dungeonBoard: $("#dungeonBoard"), zoomControls: $("#zoomControls"), mapLegend: $("#mapLegend"),
   eliteView: $("#eliteView"), normalView: $("#normalView"), eliteCards: $("#eliteCards"), eliteName: $("#eliteName"),
@@ -97,10 +101,11 @@ const elements = {
   normalSelectionLabel: $("#normalSelectionLabel"), respawnTime: $("#respawnTime"), regionNav: $("#regionNav"),
   nextTitle: $("#nextTitle"), nextBosses: $("#nextBosses"), listTitle: $("#listTitle"), bossCount: $("#bossCount"), bossList: $("#bossList"),
   notificationToggle: $("#notificationToggle"), notificationPanel: $("#notificationPanel"), notificationCount: $("#notificationCount"), notificationList: $("#notificationList"),
-  spawnAlertToggle: $("#spawnAlertToggle"),
-  manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), switchSession: $("#switchSession"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
+  spawnAlertScope: $("#spawnAlertScope"),
+  manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), memberSessionName: $("#memberSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
   respawnInput: $("#respawnInput"), toast: $("#toast")
 };
+const mutationControls = ["#killElite", "#editEliteTime", "#resetElite", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#restoreSpawnOverlay"];
 
 const normalPayload = ({ id, respawnAt, respawnMinutes }) => ({ id, kind: "normal", respawnAt, respawnMinutes });
 const elitePayload = ({ id, region, respawnAt, lastLocationId }) => ({ id, kind: "elite", region, respawnAt, lastLocationId });
@@ -118,28 +123,26 @@ function applyStoredState(values = {}) {
 
 function persistLocal() {
   const records = [...normalBosses, ...eliteTerritories, ...spawnOverlays];
-  localStorage.setItem(sessionMode === "guest" ? guestStorageKey : serverStorageKey, JSON.stringify(Object.fromEntries(records.map((record) => [record.id, payloadFor(record)]))));
+  localStorage.setItem(guestStorageKey, JSON.stringify(Object.fromEntries(records.map((record) => [record.id, payloadFor(record)]))));
 }
 
-function savePending() {
-  localStorage.setItem(pendingKey, JSON.stringify(pending));
+function cacheConfirmedState() {
+  if (activeCacheKey) localStorage.setItem(activeCacheKey, JSON.stringify(confirmedState));
 }
 
-function setSyncState(state) {
-  if (!elements.syncState) return;
-  const labels = { synced: "Synced for everyone", syncing: "Syncing changes", offline: "Saved locally — sync pending" };
-  elements.syncState.className = `save-state ${state}`;
-  elements.syncState.innerHTML = `<span></span> ${labels[state]}`;
+function clearSharedState() {
+  if (activeCacheKey) localStorage.removeItem(activeCacheKey);
+  activeCacheKey = null;
+  confirmedState = {};
+  applyStoredState({});
 }
 
 function recordLabel(record) {
   return record.kind === "elite" ? `${REGIONS[record.region].label} Elite` : record.name;
 }
 
-function renderSpawnAlertToggle() {
-  elements.spawnAlertToggle.setAttribute("aria-pressed", String(spawnAlertsEnabled));
-  elements.spawnAlertToggle.title = `${spawnAlertsEnabled ? "Disable" : "Enable"} 10 minute spawn alerts`;
-  elements.spawnAlertToggle.querySelector("small").textContent = spawnAlertsEnabled ? "On" : "Off";
+function renderSpawnAlertScope() {
+  elements.spawnAlertScope.value = alertPreference;
 }
 
 function playSpawnSound() {
@@ -163,8 +166,8 @@ function playSpawnSound() {
 }
 
 function checkSpawnAlerts(now = Date.now()) {
-  if (!spawnAlertsEnabled || !authorized) return;
-  const due = getImminentAlerts([...eliteTerritories, ...normalBosses], alertedSpawns, now);
+  if (alertPreference === "off" || !authorized) return;
+  const due = getImminentAlerts(filterAlertRecords([...eliteTerritories, ...normalBosses], alertPreference), alertedSpawns, now);
   due.forEach((record) => {
     const key = `${record.id}:${record.respawnAt}`;
     alertedSpawns.add(key);
@@ -182,96 +185,97 @@ function checkSpawnAlerts(now = Date.now()) {
   }
 }
 
-function lockTracker(message = "") {
+function stopTracker() {
   authorized = false;
   clearInterval(renderTimer);
   clearInterval(pollTimer);
   initialized = false;
   elements.appRoot.hidden = true;
+  [elements.sessionPanel, elements.historyPanel, elements.timeDialog].forEach((dialog) => {
+    if (dialog.open) dialog.close();
+  });
+}
+
+function showLogin(message = "") {
+  stopTracker();
+  elements.sessionSetup.hidden = true;
   elements.authGate.hidden = false;
   elements.authError.textContent = message;
-  elements.pinInput.value = "";
-  elements.pinInput.focus();
 }
 
-async function syncUpdate(id) {
-  const payload = pending[id];
-  if (!payload || !authorized || sessionMode === "guest") return;
-  setSyncState("syncing");
-  try {
-    const response = await fetch("/api/state", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json", "X-Tracker-Actor": actorId, "X-Tracker-Action": payload.auditAction || "update" },
-      body: JSON.stringify(payload)
-    });
-    if (response.status === 401) return lockTracker("Session expired. Enter the PIN again.");
-    if (!response.ok) throw new Error("Sync failed");
-    if (JSON.stringify(pending[id]) === JSON.stringify(payload)) delete pending[id];
-    savePending();
-    setSyncState(Object.keys(pending).length ? "syncing" : "synced");
-  } catch {
-    setSyncState("offline");
+function showSetup() {
+  stopTracker();
+  elements.authGate.hidden = true;
+  elements.sessionSetup.hidden = false;
+  elements.setupAvatar.src = currentUser.avatarUrl;
+  elements.setupAvatar.alt = `${currentUser.displayName}'s Discord avatar`;
+  elements.setupUser.textContent = currentUser.displayName;
+  elements.claimLegacy.hidden = !currentUser.canClaimLegacy;
+  const invite = new URL(location.href).searchParams.get("join");
+  if (invite) elements.joinCode.value = invite;
+}
+
+async function api(path, options = {}) {
+  const headers = new Headers(options.headers);
+  if (options.body !== undefined) headers.set("Content-Type", "application/json");
+  const response = await fetch(path, { ...options, headers, credentials: "same-origin", body: options.body === undefined ? undefined : JSON.stringify(options.body) });
+  let body = null;
+  try { body = await response.json(); } catch { /* Some failures may not return JSON. */ }
+  if (!response.ok) throw Object.assign(new Error(response.status === 409 && body?.error ? body.error : "Request failed"), { status: response.status });
+  return body;
+}
+
+async function handleApiFailure(error, target = "toast") {
+  if (error?.status === 401) return showLogin("Your Discord session expired. Please continue again.");
+  if (error?.status === 403) {
+    clearSharedState();
+    notify("Your session access changed. Choose a session to continue.");
+    return refreshMe();
   }
+  const message = error?.status === 409 ? error.message : "Something went wrong. Please try again.";
+  if (target === "setup") elements.setupError.textContent = message;
+  else notify(message);
 }
 
-function persist(record, auditAction = "update") {
-  persistLocal();
-  if (sessionMode === "guest") return;
-  pending[record.id] = { ...payloadFor(record), auditAction };
-  savePending();
-  syncUpdate(record.id);
+function applyRecord(record, value) {
+  if (record.kind === "elite") {
+    Object.assign(record, normalizeEliteRecord(record.region, value));
+    record.name = `${REGIONS[record.region].label} Elite`;
+  } else if (record.kind === "overlay") Object.assign(record, normalizeOverlayRecord(record.region, value));
+  else Object.assign(record, normalizedBossRecord(record, value));
 }
 
-function queueMigration(record) {
-  pending[record.id] = { ...payloadFor(record), auditAction: "migration" };
+async function persist(record) {
+  if (!capabilities.canEdit) return notify("Your reader role cannot change shared timers.");
+  if (sessionMode === "guest") return persistLocal();
+  const payload = payloadFor(record);
+  applyRecord(record, confirmedState[record.id]);
+  render();
+  try {
+    const confirmed = await api("/api/state", { method: "PATCH", body: payload });
+    confirmedState[confirmed.id] = confirmed;
+    applyRecord(record, confirmed);
+    cacheConfirmedState();
+    render();
+  } catch (error) {
+    await handleApiFailure(error);
+    if (authorized && activeSession) await loadSharedState();
+  }
 }
 
 async function loadSharedState() {
   if (!authorized || loadingSharedState || sessionMode === "guest") return false;
   loadingSharedState = true;
-  setSyncState("syncing");
   try {
-    const response = await fetch("/api/state", { cache: "no-store" });
-    if (response.status === 401) return lockTracker("Session expired. Enter the PIN again.");
-    if (!response.ok) throw new Error("Shared state failed");
-    const remote = await response.json();
-    const serverLocal = readStorage(serverStorageKey);
-    const combined = { ...legacySaved, ...serverLocal, ...remote };
-    const migration = migrateLegacyElites(normalBosses, combined);
-    const migratedNormals = new Map(migration.normalUpdates.map((record) => [record.id, record]));
-
-    normalBosses.forEach((boss) => {
-      if (pending[boss.id]) Object.assign(boss, normalizedBossRecord(boss, pending[boss.id]));
-      else if (migratedNormals.has(boss.id)) {
-        Object.assign(boss, normalizedBossRecord(boss, migratedNormals.get(boss.id)));
-        queueMigration(boss);
-      } else if (combined[boss.id]) Object.assign(boss, normalizedBossRecord(boss, combined[boss.id]));
-      if (!remote[boss.id] && (serverLocal[boss.id] || legacySaved[boss.id]) && !pending[boss.id]) queueMigration(boss);
-    });
-
-    eliteTerritories.forEach((elite) => {
-      const value = pending[elite.id] ?? migration.elites[elite.region];
-      Object.assign(elite, normalizeEliteRecord(elite.region, value));
-      elite.name = `${REGIONS[elite.region].label} Elite`;
-      if (!remote[elite.id] && !pending[elite.id]) queueMigration(elite);
-    });
-
-    spawnOverlays.forEach((overlay) => {
-      const value = pending[overlay.id] ?? remote[overlay.id] ?? serverLocal[overlay.id];
-      Object.assign(overlay, normalizeOverlayRecord(overlay.region, value));
-    });
-
-    persistLocal();
-    savePending();
+    const remote = await api("/api/state", { cache: "no-store" });
+    confirmedState = remote;
+    applyStoredState(remote);
+    cacheConfirmedState();
     lastSharedSyncAt = Date.now();
     render();
-    const queued = Object.keys(pending);
-    if (queued.length) queued.forEach(syncUpdate);
-    else setSyncState("synced");
     return true;
-  } catch {
-    setSyncState("offline");
-    render();
+  } catch (error) {
+    await handleApiFailure(error);
     return false;
   } finally {
     loadingSharedState = false;
@@ -344,14 +348,14 @@ function setMapSurface() {
 function renderSpawnOverlay() {
   const overlay = selectedOverlay();
   elements.spawnOverlay.hidden = !spawnOverlayVisible;
-  elements.spawnOverlay.innerHTML = (overlay?.points || []).map(({ x, y }, index) => `<button type="button" class="spawn-point" data-overlay-index="${index}" style="left:${x}%;top:${y}%" aria-label="Remove approximate boss location">☠</button>`).join("");
+  elements.spawnOverlay.innerHTML = (overlay?.points || []).map(({ x, y }, index) => `<button type="button" class="spawn-point" data-overlay-index="${index}" style="left:${x}%;top:${y}%" aria-label="Remove approximate boss location"${capabilities.canEdit ? "" : " disabled"}>☠</button>`).join("");
   elements.spawnOverlay.setAttribute("aria-hidden", String(!overlayEditing));
   elements.mapStage.classList.toggle("is-editing", overlayEditing);
   elements.toggleSpawnOverlay.setAttribute("aria-pressed", String(spawnOverlayVisible));
   elements.toggleSpawnOverlay.setAttribute("aria-label", `${spawnOverlayVisible ? "Hide" : "Show"} approximate boss locations`);
   elements.editSpawnOverlay.setAttribute("aria-pressed", String(overlayEditing));
   elements.editSpawnOverlay.textContent = overlayEditing ? "Done editing" : "Edit locations";
-  elements.restoreSpawnOverlay.hidden = !overlayEditing;
+  elements.restoreSpawnOverlay.hidden = !overlayEditing || !capabilities.canEdit;
 }
 
 function renderMarkers(now) {
@@ -359,7 +363,7 @@ function renderMarkers(now) {
     const elite = selectedElite();
     elements.markers.innerHTML = ZONES.filter(({ region }) => region === regionFilter).map((zone) => {
       const location = zone.id === elite.lastLocationId ? " is-elite-location" : "";
-      return `<button class="boss-marker unknown${location}" style="left:${zone.x}%;top:${zone.y}%" data-id="${zone.id}" aria-label="${zone.name}${location ? ", last Elite location" : ""}"><span></span></button>`;
+      return `<button class="boss-marker unknown${location}" style="left:${zone.x}%;top:${zone.y}%" data-id="${zone.id}" aria-label="${zone.name}${location ? ", last Elite location" : ""}"${capabilities.canEdit ? "" : " disabled"}><span></span></button>`;
     }).join("");
     return;
   }
@@ -389,6 +393,7 @@ function renderElite(now) {
   const options = ZONES.filter(({ region }) => region === regionFilter);
   elements.eliteLocation.innerHTML = `<option value="">Choose a boss location</option>` + options.map(({ id, name }) => `<option value="${id}">${name}</option>`).join("");
   elements.eliteLocation.value = elite.lastLocationId ?? "";
+  elements.eliteLocation.disabled = !capabilities.canEdit;
   renderMarkers(now);
 }
 
@@ -417,7 +422,7 @@ function renderNormal(now) {
   elements.normalSelectionLabel.textContent = contentMode === "zone" ? "Selected boss" : "Selected dungeon";
   elements.countdown.textContent = statusTime(status);
   if (document.activeElement !== elements.normalMinutes) elements.normalMinutes.value = boss.respawnMinutes;
-  elements.normalMinutes.disabled = boss.contentType === "dungeon";
+  elements.normalMinutes.disabled = boss.contentType === "dungeon" || !capabilities.canEdit;
   elements.respawnTime.textContent = status.state === "unknown" ? "No kill time recorded" : status.ready ? `Spawned ${formatDuration(status.elapsed)} ago — may already be defeated` : `Estimated at ${formatClock(boss.respawnAt)}`;
   elements.listTitle.textContent = contentMode === "zone" ? "Boss locations" : "Dungeons";
 
@@ -459,17 +464,34 @@ function render(now = Date.now()) {
   if (trackerMode === "elite") renderElite(now);
   else renderNormal(now);
   renderNotifications(now);
-  renderSpawnAlertToggle();
+  renderSpawnAlertScope();
+  mutationControls.forEach((selector) => {
+    const control = $(selector);
+    if (control && selector !== "#normalMinutes" && selector !== "#eliteLocation") control.disabled = !capabilities.canEdit;
+  });
+  elements.overlayEditor.hidden = trackerMode === "dungeon" || !capabilities.canEdit;
   checkSpawnAlerts(now);
 }
 
 async function showTracker() {
   authorized = true;
   elements.authGate.hidden = true;
+  elements.sessionSetup.hidden = true;
   elements.appRoot.hidden = false;
   elements.authError.textContent = "";
-  elements.sessionLabel.textContent = sessionMode === "guest" ? "Guest · This browser" : "Server: Indomitable";
+  capabilities = getRoleCapabilities(sessionMode, activeSession?.role);
+  elements.sessionLabel.textContent = sessionMode === "guest" ? "This browser" : activeSession.name;
+  elements.sessionRole.textContent = sessionMode === "guest" ? "guest" : activeSession.role;
+  elements.userDisplayName.textContent = sessionMode === "guest" ? "Guest" : currentUser.displayName;
+  elements.userAvatar.hidden = sessionMode === "guest";
+  if (currentUser) {
+    elements.userAvatar.src = currentUser.avatarUrl;
+    elements.userAvatar.alt = `${currentUser.displayName}'s Discord avatar`;
+  }
   elements.manualRefresh.hidden = sessionMode === "guest";
+  elements.historyToggle.hidden = sessionMode === "guest";
+  elements.logout.hidden = sessionMode === "guest";
+  elements.switchSession.textContent = sessionMode === "guest" ? "Sign in" : "Session";
   setMapSurface();
   if (!initialized) {
     initialized = true;
@@ -484,34 +506,154 @@ async function showTracker() {
 
 async function checkAuth() {
   if (sessionMode === "guest") return showTracker();
-  try {
-    const response = await fetch("/api/auth", { cache: "no-store" });
-    const result = await response.json();
-    if (result.authorized) return showTracker();
-  } catch { /* Gate remains visible. */ }
-  lockTracker();
+  return refreshMe();
 }
 
-elements.authForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  elements.authError.textContent = "Checking PIN…";
+async function refreshMe() {
   try {
-    const response = await fetch("/api/auth", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pin: elements.pinInput.value })
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Access failed");
-    sessionMode = "server";
-    localStorage.removeItem(guestModeKey);
-    applyStoredState(readStorage(serverStorageKey));
-    await showTracker();
+    const result = await api("/api/me", { cache: "no-store" });
+    currentUser = { ...result.user, canClaimLegacy: result.canClaimLegacy };
+    activeSession = result.session;
+    if (!activeSession) {
+      clearSharedState();
+      return showSetup();
+    }
+    activeCacheKey = getSharedCacheKey(currentUser.id, activeSession.id);
+    confirmedState = readStorage(activeCacheKey);
+    applyStoredState(confirmedState);
+    return showTracker();
   } catch (error) {
-    elements.authError.textContent = error instanceof Error ? error.message : "Access failed";
-    elements.pinInput.select();
+    if (error?.status === 401) return showLogin();
+    showLogin("Could not load your Discord session. Please try again.");
   }
-});
+}
+
+async function completeSetup(path, body) {
+  elements.setupError.textContent = "";
+  try {
+    await api(path, { method: "POST", body });
+    if (path === "/api/session/join") {
+      const url = new URL(location.href);
+      url.searchParams.delete("join");
+      history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+    await refreshMe();
+  } catch (error) {
+    await handleApiFailure(error, "setup");
+  }
+}
+
+async function logout() {
+  try {
+    await api("/api/auth", { method: "DELETE" });
+  } catch (error) {
+    if (error?.status !== 401) return handleApiFailure(error);
+  }
+  clearSharedState();
+  currentUser = null;
+  activeSession = null;
+  localStorage.removeItem(guestModeKey);
+  sessionMode = "shared";
+  showLogin();
+}
+
+function profileNode(profile) {
+  const wrapper = document.createElement("span");
+  const avatar = document.createElement("img");
+  avatar.src = profile.avatarUrl;
+  avatar.alt = "";
+  const name = document.createElement("strong");
+  name.textContent = profile.displayName;
+  wrapper.append(avatar, name);
+  return wrapper;
+}
+
+async function loadMembers() {
+  try {
+    const { members } = await api("/api/session/members", { cache: "no-store" });
+    elements.memberList.replaceChildren(...members.map((member) => {
+      const row = document.createElement("article");
+      row.dataset.userId = member.id;
+      row.append(profileNode(member));
+      const role = document.createElement("small");
+      role.textContent = member.role;
+      row.append(role);
+      if (member.role !== "owner") {
+        const permission = document.createElement("button");
+        permission.type = "button";
+        permission.dataset.action = "permission";
+        permission.dataset.canWrite = String(!member.canWrite);
+        permission.textContent = member.canWrite ? "Revoke writer" : "Grant writer";
+        const kick = document.createElement("button");
+        kick.type = "button";
+        kick.dataset.action = "kick";
+        kick.textContent = "Kick";
+        row.append(permission, kick);
+      }
+      return row;
+    }));
+  } catch (error) { await handleApiFailure(error); }
+}
+
+const actionLabels = {
+  session_created: "Created session", legacy_claimed: "Claimed legacy data", invite_created: "Generated invite",
+  member_joined: "Joined session", member_left: "Left session", member_removed: "Removed member",
+  member_write_granted: "Granted writer", member_write_revoked: "Revoked writer", session_deleted: "Deleted session",
+  timer_updated: "Updated timer", normal_timers_reset: "Reset normal timers"
+};
+
+function auditTarget(record) {
+  if (record == null) return "Session";
+  const timer = [...eliteTerritories, ...normalBosses, ...spawnOverlays].find(({ id }) => String(id) === String(record));
+  return timer ? recordLabel(timer) : `Target ${record}`;
+}
+
+function auditPayload(value) {
+  if (value == null) return "none";
+  if (Array.isArray(value)) return `${value.length} timers`;
+  const labels = [];
+  if ("respawnAt" in value) labels.push(value.respawnAt == null ? "timer unknown" : `timer ${new Date(value.respawnAt).toLocaleString()}`);
+  if ("respawnMinutes" in value) labels.push(`${value.respawnMinutes} min`);
+  if ("lastLocationId" in value) labels.push(value.lastLocationId == null ? "no Elite location" : auditTarget(value.lastLocationId));
+  if ("canWrite" in value) labels.push(value.canWrite ? "writer" : "reader");
+  if ("name" in value) labels.push(String(value.name));
+  if (Array.isArray(value.points)) labels.push(`${value.points.length} locations`);
+  return labels.join(", ") || "updated";
+}
+
+function renderAuditItem(item) {
+  const row = document.createElement("article");
+  const actor = item.actor ? profileNode(item.actor) : document.createElement("span");
+  if (!item.actor) actor.textContent = "Legacy user";
+  const action = document.createElement("strong");
+  action.textContent = actionLabels[item.action] || item.action.replaceAll("_", " ");
+  const target = document.createElement("span");
+  target.textContent = auditTarget(item.record);
+  const timestamp = document.createElement("time");
+  timestamp.dateTime = new Date(item.timestamp).toISOString();
+  timestamp.textContent = new Date(item.timestamp).toLocaleString();
+  const summary = document.createElement("small");
+  summary.textContent = `${auditPayload(item.before)} → ${auditPayload(item.after)}`;
+  row.append(actor, action, target, timestamp, summary);
+  return row;
+}
+
+async function loadHistory(append = false) {
+  try {
+    const suffix = append && historyCursor ? `&cursor=${encodeURIComponent(historyCursor)}` : "";
+    const result = await api(`/api/audit?limit=50${suffix}`, { cache: "no-store" });
+    const rows = result.items.map(renderAuditItem);
+    if (append) elements.historyList.append(...rows);
+    else elements.historyList.replaceChildren(...rows);
+    if (!result.items.length && !append) {
+      const empty = document.createElement("p");
+      empty.textContent = "No session activity yet.";
+      elements.historyList.append(empty);
+    }
+    historyCursor = result.nextCursor;
+    elements.loadMoreHistory.hidden = historyCursor == null;
+  } catch (error) { await handleApiFailure(error); }
+}
 
 elements.guestLogin.addEventListener("click", async () => {
   sessionMode = "guest";
@@ -521,10 +663,84 @@ elements.guestLogin.addEventListener("click", async () => {
 });
 
 elements.switchSession.addEventListener("click", () => {
-  localStorage.removeItem(guestModeKey);
-  sessionMode = "server";
-  lockTracker();
+  if (sessionMode === "guest") {
+    localStorage.removeItem(guestModeKey);
+    sessionMode = "shared";
+    return showLogin();
+  }
+  elements.ownerPanel.hidden = !capabilities.isOwner;
+  elements.memberPanel.hidden = !capabilities.canLeave;
+  elements.memberSessionName.textContent = activeSession.name;
+  elements.sessionPanel.showModal();
+  if (capabilities.isOwner) loadMembers();
 });
+
+elements.createSession.addEventListener("click", () => completeSetup("/api/sessions"));
+elements.joinForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  completeSetup("/api/session/join", { code: elements.joinCode.value.trim() });
+});
+elements.claimLegacy.addEventListener("click", () => completeSetup("/api/session/claim-legacy"));
+elements.logout.addEventListener("click", logout);
+elements.setupLogout.addEventListener("click", logout);
+elements.generateInvite.addEventListener("click", async () => {
+  try {
+    const { url } = await api("/api/session/invite", { method: "POST" });
+    elements.inviteLink.value = url;
+    elements.inviteLink.textContent = url;
+    elements.copyInvite.hidden = false;
+  } catch (error) { await handleApiFailure(error); }
+});
+elements.copyInvite.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(elements.inviteLink.value);
+    notify("Invite link copied");
+  } catch { notify("Copy failed. Select the invite link manually."); }
+});
+elements.memberList.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const userId = button.closest("[data-user-id]").dataset.userId;
+  try {
+    if (button.dataset.action === "permission") {
+      await api(`/api/session/members/${encodeURIComponent(userId)}`, { method: "PATCH", body: { canWrite: button.dataset.canWrite === "true" } });
+      await refreshMe();
+      await loadMembers();
+    } else if (confirm("Kick this member from the session?")) {
+      await api(`/api/session/members/${encodeURIComponent(userId)}`, { method: "DELETE" });
+      elements.inviteLink.value = "";
+      elements.inviteLink.textContent = "";
+      elements.copyInvite.hidden = true;
+      notify("Member removed. A new invite must be generated before anyone else can join.");
+      await refreshMe();
+      await loadMembers();
+    }
+  } catch (error) { await handleApiFailure(error); }
+});
+elements.leaveSession.addEventListener("click", async () => {
+  if (!confirm(`Leave ${activeSession.name}?`)) return;
+  try {
+    await api("/api/session/membership", { method: "DELETE" });
+    elements.sessionPanel.close();
+    clearSharedState();
+    await refreshMe();
+  } catch (error) { await handleApiFailure(error); }
+});
+elements.deleteSession.addEventListener("click", async () => {
+  if (!confirm(`Delete ${activeSession.name} and all of its timer history? This cannot be undone.`)) return;
+  try {
+    await api("/api/session", { method: "DELETE" });
+    elements.sessionPanel.close();
+    clearSharedState();
+    await refreshMe();
+  } catch (error) { await handleApiFailure(error); }
+});
+elements.historyToggle.addEventListener("click", () => {
+  historyCursor = null;
+  elements.historyPanel.showModal();
+  loadHistory();
+});
+elements.loadMoreHistory.addEventListener("click", () => loadHistory(true));
 
 document.querySelectorAll(".tracker-tab").forEach((button) => button.addEventListener("click", () => {
   trackerMode = button.dataset.tracker;
@@ -632,12 +848,22 @@ $("#resetBoss").addEventListener("click", () => {
   notify(`${boss.name} reset`);
 });
 
-$("#resetNormalTimers").addEventListener("click", () => {
+$("#resetNormalTimers").addEventListener("click", async () => {
   if (!confirm("Reset every normal boss and dungeon timer to Unknown? Elite timers will not change.")) return;
-  resetNormalRecords(normalBosses);
-  normalBosses.forEach((record) => persist(record, "reset-all-normal"));
-  render();
-  notify("All normal timers reset");
+  if (sessionMode === "guest") {
+    resetNormalRecords(normalBosses);
+    persistLocal();
+    render();
+    return notify("All normal timers reset");
+  }
+  try {
+    await api("/api/state/reset-normal", { method: "POST" });
+    await loadSharedState();
+    notify("All normal timers reset");
+  } catch (error) {
+    await handleApiFailure(error);
+    if (authorized && activeSession) await loadSharedState();
+  }
 });
 
 function openTimeDialog(type) {
@@ -694,20 +920,20 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && Date.now() - lastSharedSyncAt >= SHARED_STATE_POLL_MS) loadSharedState();
 });
 
-elements.spawnAlertToggle.addEventListener("click", async () => {
-  spawnAlertsEnabled = !spawnAlertsEnabled;
-  localStorage.setItem(alertPreferenceKey, spawnAlertsEnabled ? "on" : "off");
-  if (spawnAlertsEnabled) {
+elements.spawnAlertScope.addEventListener("change", async () => {
+  alertPreference = elements.spawnAlertScope.value;
+  localStorage.setItem(alertPreferenceKey, alertPreference);
+  if (alertPreference !== "off") {
     const AudioEngine = window.AudioContext || window.webkitAudioContext;
     if (AudioEngine) {
       audioContext ||= new AudioEngine();
       await audioContext.resume();
     }
     if ("Notification" in window && Notification.permission === "default") await Notification.requestPermission();
-    notify("10 minute spawn alerts enabled");
+    notify("10 minute spawn alert scope updated");
     checkSpawnAlerts();
   } else notify("Spawn alerts disabled");
-  renderSpawnAlertToggle();
+  renderSpawnAlertScope();
 });
 
 elements.notificationList.addEventListener("click", (event) => {
@@ -766,7 +992,7 @@ elements.restoreSpawnOverlay.addEventListener("click", () => {
   notify(`${REGIONS[regionFilter].label} locations restored`);
 });
 elements.mapStage.addEventListener("click", (event) => {
-  if (!overlayEditing) return;
+  if (!overlayEditing || !capabilities.canEdit) return;
   const overlay = selectedOverlay();
   const point = event.target.closest(".spawn-point");
   if (point) {
@@ -799,4 +1025,7 @@ elements.mapViewport.addEventListener("pointermove", (event) => {
 elements.mapViewport.addEventListener("pointerup", () => { drag = null; });
 window.addEventListener("resize", () => { if (!elements.mapStage.hidden) fitMap(); applyView(); });
 
+if (new URL(location.href).searchParams.has("join")) {
+  elements.discordLogin.href = `/api/auth/discord?returnTo=${encodeURIComponent(`${location.pathname}${location.search}${location.hash}`)}`;
+}
 checkAuth();

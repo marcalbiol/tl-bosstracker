@@ -10,6 +10,20 @@ export const DEFAULT_ELITE_MINUTES = ELITE_RESPAWN_MINUTES;
 export const clampZoom = (scale) => Math.min(2.5, Math.max(0.75, scale));
 export const canRefresh = (lastRefreshAt, now = Date.now()) => now - lastRefreshAt >= MANUAL_REFRESH_COOLDOWN_MS;
 
+export const getRoleCapabilities = (mode, role) => ({
+  canEdit: mode === "guest" || role === "owner" || role === "writer",
+  isOwner: mode === "shared" && role === "owner",
+  canLeave: mode === "shared" && (role === "reader" || role === "writer")
+});
+
+export const migrateAlertPreference = (value) => value === "on" ? "all" : ["all", "elite-dungeon"].includes(value) ? value : "off";
+export const filterAlertRecords = (records, preference) => preference === "all"
+  ? records
+  : preference === "elite-dungeon"
+    ? records.filter(({ kind, contentType }) => kind === "elite" || contentType === "dungeon")
+    : [];
+export const getSharedCacheKey = (userId, sessionId) => `tl-boss-tracker-cache-v1:${userId}:${sessionId}`;
+
 export const clampNormalMinutes = (value) => Math.min(NORMAL_MAX_MINUTES, Math.max(
   NORMAL_MIN_MINUTES,
   Math.round(Number(value) || NORMAL_DEFAULT_MINUTES)

@@ -1,6 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canRefresh, clampNormalMinutes, clampZoom, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getStatus, migrateLegacyElites, normalizeEliteRecord, normalizeNormalRecord, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
+import { ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canRefresh, clampNormalMinutes, clampZoom, filterAlertRecords, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getRoleCapabilities, getSharedCacheKey, getStatus, migrateAlertPreference, migrateLegacyElites, normalizeEliteRecord, normalizeNormalRecord, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
+
+test("derives editing and session actions from guest and member roles", () => {
+  assert.deepEqual(getRoleCapabilities("guest"), { canEdit: true, isOwner: false, canLeave: false });
+  assert.deepEqual(getRoleCapabilities("shared", "owner"), { canEdit: true, isOwner: true, canLeave: false });
+  assert.deepEqual(getRoleCapabilities("shared", "writer"), { canEdit: true, isOwner: false, canLeave: true });
+  assert.deepEqual(getRoleCapabilities("shared", "reader"), { canEdit: false, isOwner: false, canLeave: true });
+});
+
+test("migrates alert preferences and scopes alerts to all or Elite and dungeon records", () => {
+  const records = [
+    { id: "elite:laslan", kind: "elite" },
+    { id: 1, kind: "normal", contentType: "zone" },
+    { id: 101, kind: "normal", contentType: "dungeon" }
+  ];
+  assert.equal(migrateAlertPreference("on"), "all");
+  assert.equal(migrateAlertPreference("all"), "all");
+  assert.equal(migrateAlertPreference("elite-dungeon"), "elite-dungeon");
+  assert.equal(migrateAlertPreference("off"), "off");
+  assert.deepEqual(filterAlertRecords(records, "off"), []);
+  assert.deepEqual(filterAlertRecords(records, "all").map(({ id }) => id), ["elite:laslan", 1, 101]);
+  assert.deepEqual(filterAlertRecords(records, "elite-dungeon").map(({ id }) => id), ["elite:laslan", 101]);
+});
+
+test("isolates shared cache keys by both Discord user and session", () => {
+  const first = getSharedCacheKey("100", "session-a");
+  assert.notEqual(first, getSharedCacheKey("200", "session-a"));
+  assert.notEqual(first, getSharedCacheKey("100", "session-b"));
+  assert.equal(first, getSharedCacheKey("100", "session-a"));
+});
 
 test("uses a fixed four-hour Elite timer and a 150-minute normal default", () => {
   assert.equal(ELITE_RESPAWN_MINUTES, 240);

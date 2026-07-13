@@ -2,12 +2,42 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-test("starts behind auth and renders every global notification", async () => {
-  const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
-  assert.match(app, /fetch\("\/api\/auth"/);
+test("starts with Discord or guest and exposes session, member, history, and alert controls", async () => {
+  const [app, html] = await Promise.all([
+    readFile(new URL("./app.js", import.meta.url), "utf8"),
+    readFile(new URL("./index.html", import.meta.url), "utf8")
+  ]);
+  assert.match(html, /href="\/api\/auth\/discord"/);
+  assert.match(html, /id="guestLogin"/);
+  assert.match(html, /id="sessionSetup"/);
+  assert.match(html, /id="userAvatar"/);
+  assert.match(html, /id="sessionRole"/);
+  assert.match(html, /id="ownerPanel"/);
+  assert.match(html, /id="memberList"/);
+  assert.match(html, /id="historyPanel"/);
+  assert.match(html, /id="loadMoreHistory"/);
+  assert.match(html, /id="spawnAlertScope"/);
+  assert.doesNotMatch(html, /PIN|pinInput|authForm/i);
+  assert.match(app, /api\("\/api\/me"/);
+  assert.match(app, /api\("\/api\/auth"[\s\S]*method:\s*"DELETE"/);
+  assert.match(app, /completeSetup\("\/api\/sessions"/);
+  assert.match(app, /completeSetup\("\/api\/session\/join"/);
+  assert.match(app, /completeSetup\("\/api\/session\/claim-legacy"/);
+  assert.match(app, /api\("\/api\/session\/invite"/);
+  assert.match(app, /api\("\/api\/session\/members"/);
+  assert.match(app, /api\(`\/api\/session\/members\//);
+  assert.match(app, /api\("\/api\/session\/membership"/);
+  assert.match(app, /api\("\/api\/session"[\s\S]*method:\s*"DELETE"/);
+  assert.match(app, /api\(`\/api\/audit\?limit=50/);
+  assert.match(app, /nextCursor/);
+  assert.match(app, /getSharedCacheKey/);
+  assert.match(app, /localStorage\.removeItem\(activeCacheKey/);
+  assert.match(app, /getRoleCapabilities/);
+  assert.match(app, /mutationControls/);
+  assert.match(app, /canEdit/);
+  assert.match(app, /invite must be generated/i);
   assert.match(app, /getAllNotifications/);
   assert.match(app, /showTracker/);
-  assert.match(app, /function lockTracker[\s\S]*initialized\s*=\s*false/);
   assert.match(app, /Notification\.requestPermission/);
   assert.match(app, /AudioContext/);
   assert.match(app, /getImminentAlerts/);
@@ -19,12 +49,12 @@ test("starts behind auth and renders every global notification", async () => {
   assert.match(app, /sessionMode\s*===\s*"guest"/);
   assert.match(app, /guestStorageKey/);
   assert.match(app, /SPAWN_OVERLAYS/);
-  assert.match(app, /auditAction/);
   assert.match(app, /Available for/);
-  assert.doesNotMatch(app, /Sincronizado|Desconocido|Marcar|Introducir|Resetear|Aparición|próximo boss/);
+  assert.doesNotMatch(app, /pendingKey|savePending|syncUpdate|queueMigration|X-Tracker-Actor|X-Tracker-Action|actorId|actorKey/);
+  assert.doesNotMatch(app, /Sincronizado|Desconocido|Marcar|Introducir|Resetear|Aparici[oó]n|pr[oó]ximo boss/);
 });
 
-test("edits spawn locations inside the active shared or guest session", async () => {
+test("edits spawn locations inside writable shared or guest sessions", async () => {
   const [app, html] = await Promise.all([
     readFile(new URL("./app.js", import.meta.url), "utf8"),
     readFile(new URL("./index.html", import.meta.url), "utf8")
@@ -36,4 +66,11 @@ test("edits spawn locations inside the active shared or guest session", async ()
   assert.match(app, /remove-spawn-location/);
   assert.match(app, /restore-spawn-locations/);
   assert.match(app, /sessionMode\s*===\s*"guest"/);
+});
+
+test("renders untrusted audit and profile values through DOM text APIs", async () => {
+  const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
+  assert.match(app, /createElement/);
+  assert.match(app, /historyList[\s\S]*textContent/);
+  assert.doesNotMatch(app, /historyList\.innerHTML/);
 });
