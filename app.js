@@ -112,7 +112,7 @@ const elements = {
   manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), memberSessionName: $("#memberSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
   respawnInput: $("#respawnInput"), toast: $("#toast")
 };
-const mutationControls = ["#killElite", "#editEliteTime", "#resetElite", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#restoreSpawnOverlay"];
+const mutationControls = ["#killElite", "#editEliteTime", "#resetElite", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#restoreSpawnOverlay", "#saveTime"];
 const canMutate = () => capabilities.canEdit && (sessionMode === "guest" || (sharedStateReady && !sharedStateBusy));
 
 const normalPayload = ({ id, respawnAt, respawnMinutes }) => ({ id, kind: "normal", respawnAt, respawnMinutes });

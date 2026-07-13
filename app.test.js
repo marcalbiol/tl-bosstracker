@@ -89,6 +89,11 @@ test("invalidates async work on auth loss and guards shared, invite, and audit r
   assert.match(app, /loadMoreHistory\.disabled/);
 });
 
+test("disables manual time saving while shared state is unconfirmed or busy", async () => {
+  const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
+  assert.match(app, /const mutationControls = \[[^\]]*"#saveTime"/);
+});
+
 test("documents Discord sessions and local-safe operations without legacy PIN guidance", async () => {
   const readme = await readFile(new URL("./README.md", import.meta.url), "utf8");
   for (const variable of ["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "SESSION_SECRET", "INITIAL_OWNER_DISCORD_ID", "APP_ORIGIN"]) assert.match(readme, new RegExp(variable));
