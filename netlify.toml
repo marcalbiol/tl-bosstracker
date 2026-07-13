@@ -1,9 +1,6 @@
 [build]
   publish = "netlify-redirect"
 
-[functions]
-  directory = "netlify-disabled-functions"
-
 [[redirects]]
   from = "/*"
   to = "https://tl-boss-tracker.mvrk-dev.workers.dev/:splat"

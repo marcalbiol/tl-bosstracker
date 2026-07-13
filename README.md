@@ -94,7 +94,7 @@ The frontend is plain HTML, CSS, and JavaScript. Static files are served without
 
 ### Requirements
 
-- Node.js 20 or newer
+- Node.js 22 or newer
 - npm
 - A free Cloudflare account for full API/D1 development
 
