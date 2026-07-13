@@ -1,0 +1,25 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+
+test("the Discord multi-session migration is additive and enforces ownership boundaries", () => {
+  const path = new URL("./migrations/0003_discord_sessions.sql", import.meta.url);
+  assert.equal(existsSync(path), true, "0003 Discord session migration must exist");
+  const sql = readFileSync(path, "utf8");
+  for (const table of ["discord_users", "auth_sessions", "boss_sessions", "session_members", "session_timers", "session_audit_log", "app_meta"]) {
+    assert.match(sql, new RegExp(`CREATE TABLE ${table}\\b`, "i"));
+  }
+  assert.match(sql, /owner_user_id TEXT NOT NULL UNIQUE/i);
+  assert.match(sql, /session_members\s*\(\s*user_id TEXT PRIMARY KEY/is);
+  assert.match(sql, /CHECK\s*\(can_write IN \(0,\s*1\)\)/i);
+  assert.match(sql, /ON DELETE CASCADE/i);
+  assert.match(sql, /ON DELETE SET NULL/i);
+  assert.match(sql, /session_audit_log_session_id_id/i);
+});
+
+test("Wrangler schedules daily expiry cleanup and contains no secret values", () => {
+  const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
+  assert.match(config, /"crons"\s*:\s*\[\s*"0 0 \* \* \*"\s*\]/);
+  assert.match(config, /"APP_ORIGIN"\s*:\s*"https:\/\/tl-boss-tracker\.mvrk-dev\.workers\.dev"/);
+  assert.doesNotMatch(config, /DISCORD_CLIENT_SECRET|SESSION_SECRET/);
+});

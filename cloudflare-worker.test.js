@@ -1,87 +1,324 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "./cloudflare/worker.js";
+import { AUTH_TTL_MS, SESSION_COOKIE, STATE_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
 
-const env = {
-  ACCESS_PIN: "2408",
-  SESSION_SECRET: "test-session-secret",
-  DB: {
+function fakeDb({ auth = null, first = {}, all = {}, batchError = null } = {}) {
+  const history = [];
+  const lookup = (values, sql, args) => {
+    const entry = Object.entries(values).find(([part]) => sql.includes(part));
+    const value = entry?.[1];
+    return typeof value === "function" ? value(args) : value;
+  };
+  const DB = {
+    history,
     prepare(sql) {
-      return {
-        bind() { return this; },
-        async first() { return { payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 }) }; },
-        async all() { return { results: [{ payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 }) }] }; },
-        async run() { return { success: true }; }
+      const statement = {
+        sql,
+        args: [],
+        bind(...args) { this.args = args; return this; },
+        async first() {
+          history.push({ kind: "first", sql, args: this.args });
+          return sql.includes("FROM auth_sessions a") ? auth : lookup(first, sql, this.args) ?? null;
+        },
+        async all() {
+          history.push({ kind: "all", sql, args: this.args });
+          return { results: lookup(all, sql, this.args) ?? [] };
+        },
+        async run() {
+          history.push({ kind: "run", sql, args: this.args });
+          return { success: true };
+        }
       };
-    }
-  },
-  ASSETS: { fetch: () => new Response("asset") }
-};
-
-test("Cloudflare Worker authenticates and protects state", async () => {
-  const login = await worker.fetch(new Request("https://example.com/api/auth", {
-    method: "POST",
-    body: JSON.stringify({ pin: "2408" })
-  }), env);
-  assert.equal(login.status, 200);
-  const cookie = login.headers.get("set-cookie").split(";")[0];
-
-  assert.equal((await worker.fetch(new Request("https://example.com/api/state"), env)).status, 401);
-  const state = await worker.fetch(new Request("https://example.com/api/state", { headers: { cookie } }), env);
-  assert.deepEqual(await state.json(), { 1: { id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 } });
-});
-
-test("Cloudflare Worker validates and persists timer updates", async () => {
-  const login = await worker.fetch(new Request("https://example.com/api/auth", {
-    method: "POST",
-    body: JSON.stringify({ pin: "2408" })
-  }), env);
-  const cookie = login.headers.get("set-cookie").split(";")[0];
-  const response = await worker.fetch(new Request("https://example.com/api/state", {
-    method: "PATCH",
-    headers: { cookie },
-    body: JSON.stringify({ id: 1, kind: "normal", respawnAt: 123, respawnMinutes: 150 })
-  }), env);
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).respawnAt, 123);
-});
-
-test("Cloudflare Worker audits shared timer changes without storing a raw IP", async () => {
-  const statements = [];
-  const auditEnv = {
-    ...env,
-    DB: {
-      prepare(sql) {
-        const statement = {
-          sql,
-          args: [],
-          bind(...args) { this.args = args; statements.push(this); return this; },
-          async first() { return { payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 }) }; },
-          async run() { return { success: true }; }
-        };
-        return statement;
-      }
+      return statement;
+    },
+    async batch(statements) {
+      if (batchError) throw batchError;
+      history.push({ kind: "batch", statements: statements.map(({ sql, args }) => ({ sql, args })) });
+      return statements.map(() => ({ success: true }));
     }
   };
-  const login = await worker.fetch(new Request("https://example.com/api/auth", { method: "POST", body: JSON.stringify({ pin: "2408" }) }), auditEnv);
-  const request = new Request("https://example.com/api/state", {
-    method: "PATCH",
-    headers: {
-      cookie: login.headers.get("set-cookie").split(";")[0],
-      "CF-Connecting-IP": "203.0.113.9",
-      "CF-Ray": "ray-test",
-      "User-Agent": "Audit test",
-      "X-Tracker-Actor": "browser-test",
-      "X-Tracker-Action": "reset-boss"
-    },
-    body: JSON.stringify({ id: 1, kind: "normal", respawnAt: 123, respawnMinutes: 150 })
-  });
-  Object.defineProperty(request, "cf", { value: { country: "ES", colo: "MAD" } });
+  return DB;
+}
 
-  assert.equal((await worker.fetch(request, auditEnv)).status, 200);
-  assert.equal(statements.length, 3);
-  assert.match(statements[2].sql, /INSERT INTO audit_log/);
-  assert.equal(statements[2].args.includes("203.0.113.9"), false);
-  assert.equal(statements[2].args.includes("reset-boss"), true);
-  assert.equal(statements[2].args.includes("browser-test"), true);
+const user = ({ id = "100", sessionId = null, ownerId = null, canWrite = 0 } = {}) => ({
+  user_id: id,
+  username: id === "100" ? "marc" : `user-${id}`,
+  global_name: id === "100" ? "Marc" : null,
+  avatar_hash: id === "100" ? "avatar" : null,
+  session_id: sessionId,
+  session_name: sessionId ? "Indomitable" : null,
+  owner_user_id: ownerId,
+  can_write: canWrite,
+  last_write_at: sessionId ? 1234 : null
+});
+
+const envFor = (DB) => ({
+  DB,
+  ASSETS: { fetch: () => new Response("asset") },
+  APP_ORIGIN: "https://tracker.example",
+  DISCORD_CLIENT_ID: "client-id",
+  DISCORD_CLIENT_SECRET: "client-secret",
+  SESSION_SECRET: "session-secret",
+  INITIAL_OWNER_DISCORD_ID: "100"
+});
+
+function request(path, { method = "GET", body, cookie = "raw-session", origin, headers = {} } = {}) {
+  const finalHeaders = new Headers(headers);
+  if (cookie) finalHeaders.set("Cookie", `${SESSION_COOKIE}=${cookie}`);
+  if (method !== "GET" && origin !== false) finalHeaders.set("Origin", origin || "https://tracker.example");
+  if (body !== undefined) finalHeaders.set("Content-Type", "application/json");
+  return new Request(`https://tracker.example${path}`, { method, headers: finalHeaders, body: body === undefined ? undefined : JSON.stringify(body) });
+}
+
+const lastBatch = (DB) => DB.history.findLast(({ kind }) => kind === "batch")?.statements || [];
+
+test("Discord OAuth validates its cookie and state, discards the provider token, and stores a 30-day app-token hash", async () => {
+  const DB = fakeDb();
+  const env = envFor(DB);
+  const start = await worker.fetch(request("/api/auth/discord?returnTo=%2F%3Fjoin%3Dabc", { cookie: null }), env);
+  assert.equal(start.status, 302);
+  const authorize = new URL(start.headers.get("location"));
+  assert.equal(authorize.origin + authorize.pathname, "https://discord.com/oauth2/authorize");
+  assert.equal(authorize.searchParams.get("scope"), "identify");
+  assert.equal(authorize.searchParams.get("redirect_uri"), "https://tracker.example/api/auth/discord/callback");
+  const state = authorize.searchParams.get("state");
+  const stateCookie = start.headers.get("set-cookie");
+  assert.match(stateCookie, new RegExp(`${STATE_COOKIE}=`));
+  assert.match(stateCookie, /HttpOnly/i);
+  assert.match(stateCookie, /Secure/i);
+  assert.match(stateCookie, /SameSite=Lax/i);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => String(url).includes("/oauth2/token")
+    ? Response.json({ access_token: "provider-secret", token_type: "Bearer" })
+    : Response.json({ id: "100", username: "marc", global_name: "Marc", avatar: "avatar" });
+  try {
+    const callback = await worker.fetch(request(`/api/auth/discord/callback?code=one-time&state=${encodeURIComponent(state)}`, {
+      cookie: null,
+      headers: { Cookie: `${STATE_COOKIE}=${state}` }
+    }), env);
+    assert.equal(callback.status, 302);
+    assert.equal(callback.headers.get("location"), "https://tracker.example/?join=abc");
+    const appCookie = callback.headers.get("set-cookie").split(",").find((value) => value.includes(`${SESSION_COOKIE}=`));
+    const raw = new RegExp(`${SESSION_COOKIE}=([^;]+)`).exec(appCookie)[1];
+    assert.equal(Buffer.from(raw, "base64url").length, 32);
+    assert.match(appCookie, /HttpOnly/i);
+    const args = lastBatch(DB).flatMap((statement) => statement.args);
+    assert.ok(args.includes(hashToken(raw)));
+    assert.equal(args.includes(raw), false);
+    assert.equal(args.includes("provider-secret"), false);
+    const sessionInsert = lastBatch(DB).find(({ sql }) => sql.includes("INSERT INTO auth_sessions"));
+    assert.equal(sessionInsert.args[3] - sessionInsert.args[2], AUTH_TTL_MS);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const badState = await worker.fetch(request("/api/auth/discord/callback?code=x&state=bad", { cookie: null, headers: { Cookie: `${STATE_COOKIE}=bad` } }), env);
+  assert.equal(badState.status, 400);
+  assert.deepEqual(await badState.json(), { error: "Invalid OAuth request" });
+});
+
+test("Discord provider and configuration failures are generic", async () => {
+  const missing = envFor(fakeDb());
+  delete missing.DISCORD_CLIENT_SECRET;
+  assert.equal((await worker.fetch(request("/api/auth/discord", { cookie: null }), missing)).status, 503);
+  const invalid = envFor(fakeDb());
+  invalid.APP_ORIGIN = "not a URL";
+  assert.equal((await worker.fetch(request("/api/auth/discord", { cookie: null }), invalid)).status, 503);
+
+  const env = envFor(fakeDb());
+  const start = await worker.fetch(request("/api/auth/discord", { cookie: null }), env);
+  const state = new URL(start.headers.get("location")).searchParams.get("state");
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("provider body with secret", { status: 401 });
+  try {
+    const response = await worker.fetch(request(`/api/auth/discord/callback?code=x&state=${encodeURIComponent(state)}`, { cookie: null, headers: { Cookie: `${STATE_COOKIE}=${state}` } }), env);
+    assert.equal(response.status, 502);
+    assert.equal(JSON.stringify(await response.json()).includes("provider body"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("OAuth database failures stay generic 500 errors rather than provider errors", async () => {
+  const env = envFor(fakeDb({ batchError: new Error("D1 private failure") }));
+  const start = await worker.fetch(request("/api/auth/discord", { cookie: null }), env);
+  const state = new URL(start.headers.get("location")).searchParams.get("state");
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => String(url).includes("/oauth2/token")
+    ? Response.json({ access_token: "provider-secret" })
+    : Response.json({ id: "100", username: "marc" });
+  try {
+    const response = await worker.fetch(request(`/api/auth/discord/callback?code=x&state=${encodeURIComponent(state)}`, { cookie: null, headers: { Cookie: `${STATE_COOKIE}=${state}` } }), env);
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { error: "Internal server error" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("app sessions can be inspected and revoked but expired or missing sessions are unauthorized", async () => {
+  const DB = fakeDb({ auth: user(), first: { "FROM app_meta": { can_claim: 1 } } });
+  const me = await worker.fetch(request("/api/me"), envFor(DB));
+  assert.equal(me.status, 200);
+  assert.deepEqual(await me.json(), {
+    user: { id: "100", username: "marc", displayName: "Marc", avatarUrl: "https://cdn.discordapp.com/avatars/100/avatar.png" },
+    session: null,
+    canClaimLegacy: true
+  });
+  const authQuery = DB.history.find(({ sql }) => sql.includes("FROM auth_sessions a"));
+  assert.ok(authQuery.sql.includes("expires_at >"));
+  assert.equal(authQuery.args[0], hashToken("raw-session"));
+
+  const logout = await worker.fetch(request("/api/auth", { method: "DELETE" }), envFor(DB));
+  assert.equal(logout.status, 200);
+  assert.match(logout.headers.get("set-cookie"), /Max-Age=0/i);
+  assert.ok(DB.history.some(({ sql, args }) => sql?.includes("DELETE FROM auth_sessions") && args[0] === hashToken("raw-session")));
+  assert.equal((await worker.fetch(request("/api/auth", { method: "DELETE", origin: false }), envFor(DB))).status, 403);
+  assert.equal((await worker.fetch(request("/api/me"), envFor(fakeDb()))).status, 401);
+});
+
+test("users create one session and join another only through a hashed invite", async () => {
+  const createDb = fakeDb({ auth: user() });
+  const created = await worker.fetch(request("/api/sessions", { method: "POST" }), envFor(createDb));
+  assert.equal(created.status, 201);
+  const createdBody = await created.json();
+  assert.equal(createdBody.name, "Marc's session");
+  assert.equal(createdBody.role, "owner");
+  assert.equal(lastBatch(createDb).filter(({ sql }) => /INSERT INTO (boss_sessions|session_members|session_audit_log)/.test(sql)).length, 3);
+  assert.equal((await worker.fetch(request("/api/sessions", { method: "POST" }), envFor(fakeDb({ auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }) })))).status, 409);
+
+  const ownerDb = fakeDb({ auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }) });
+  const invite = await worker.fetch(request("/api/session/invite", { method: "POST" }), envFor(ownerDb));
+  const inviteUrl = new URL((await invite.json()).url);
+  const code = inviteUrl.searchParams.get("join");
+  assert.ok(Buffer.from(code, "base64url").length >= 16);
+  const inviteUpdate = lastBatch(ownerDb).find(({ sql }) => sql.includes("invite_hash"));
+  assert.ok(inviteUpdate.args.includes(hashToken(code)));
+  assert.equal(inviteUpdate.args.includes(code), false);
+
+  const joinDb = fakeDb({ auth: user({ id: "200" }), first: { "WHERE invite_hash": { id: "s1", name: "Indomitable" } } });
+  const joined = await worker.fetch(request("/api/session/join", { method: "POST", body: { code } }), envFor(joinDb));
+  assert.equal(joined.status, 200);
+  assert.equal((await joined.json()).role, "reader");
+  assert.ok(lastBatch(joinDb).some(({ sql, args }) => sql.includes("INSERT INTO session_members") && args.includes("s1")));
+  assert.equal((await worker.fetch(request("/api/session/join", { method: "POST", body: { code: "missing" } }), envFor(fakeDb({ auth: user({ id: "200" }) })))).status, 404);
+});
+
+test("roles gate writes, state is session-scoped, and timer mutation/audit/touch share one batch", async () => {
+  const readerDb = fakeDb({
+    auth: user({ id: "200", sessionId: "s1", ownerId: "100", canWrite: 0 }),
+    all: { "FROM session_timers": [{ payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 }) }] }
+  });
+  const state = await worker.fetch(request("/api/state"), envFor(readerDb));
+  assert.deepEqual(await state.json(), { 1: { id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 } });
+  const read = readerDb.history.find(({ sql }) => sql.includes("FROM session_timers"));
+  assert.deepEqual(read.args, ["s1"]);
+  assert.equal(readerDb.history.some(({ sql }) => /^UPDATE boss_sessions SET last_write_at/.test(sql || "")), false);
+  assert.equal((await worker.fetch(request("/api/state", { method: "PATCH", body: { id: 1, kind: "normal", respawnAt: 10, respawnMinutes: 150 } }), envFor(readerDb))).status, 403);
+
+  const writerDb = fakeDb({
+    auth: user({ id: "200", sessionId: "s1", ownerId: "100", canWrite: 1 }),
+    first: { "FROM session_timers": { payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 }) } }
+  });
+  const updateRequest = request("/api/state", {
+    method: "PATCH",
+    body: { id: 1, kind: "normal", respawnAt: 10, respawnMinutes: 150 },
+    headers: { "X-Tracker-Actor": "forged", "X-Tracker-Action": "forged", "CF-Connecting-IP": "203.0.113.9" }
+  });
+  const updated = await worker.fetch(updateRequest, envFor(writerDb));
+  assert.equal(updated.status, 200);
+  const statements = lastBatch(writerDb);
+  assert.match(statements[0].sql, /INSERT INTO session_audit_log/);
+  assert.match(statements[1].sql, /INSERT INTO session_timers/);
+  assert.match(statements[2].sql, /last_write_at/);
+  const auditArgs = statements[0].args;
+  assert.ok(auditArgs.includes("200"));
+  assert.ok(auditArgs.includes("timer_updated"));
+  assert.equal(auditArgs.includes("forged"), false);
+  assert.equal(auditArgs.includes("203.0.113.9"), false);
+  assert.ok(statements[1].args.includes("s1"));
+});
+
+test("owner membership controls revoke permissions and invalidate invites atomically", async () => {
+  const DB = fakeDb({
+    auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }),
+    first: { "FROM session_members": { user_id: "200", can_write: 1 } }
+  });
+  const changed = await worker.fetch(request("/api/session/members/200", { method: "PATCH", body: { canWrite: false } }), envFor(DB));
+  assert.equal(changed.status, 200);
+  assert.ok(lastBatch(DB).some(({ sql }) => sql.includes("UPDATE session_members SET can_write")));
+
+  DB.history.length = 0;
+  const kicked = await worker.fetch(request("/api/session/members/200", { method: "DELETE" }), envFor(DB));
+  assert.equal(kicked.status, 200);
+  const statements = lastBatch(DB);
+  assert.ok(statements.some(({ sql }) => sql.includes("DELETE FROM session_members")));
+  assert.ok(statements.some(({ sql, args }) => sql.includes("invite_hash = NULL") && args.includes("s1")));
+  assert.equal((await worker.fetch(request("/api/session/members/100", { method: "DELETE" }), envFor(DB))).status, 403);
+
+  const readerLeave = fakeDb({ auth: user({ id: "200", sessionId: "s1", ownerId: "100" }) });
+  assert.equal((await worker.fetch(request("/api/session/membership", { method: "DELETE" }), envFor(readerLeave))).status, 200);
+  const owner = fakeDb({ auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }) });
+  assert.equal((await worker.fetch(request("/api/session/membership", { method: "DELETE" }), envFor(owner))).status, 403);
+});
+
+test("members see sanitized, cursor-paginated audit records", async () => {
+  const DB = fakeDb({
+    auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }),
+    all: { "FROM session_audit_log": [{
+      id: 9, action: "timer_updated", record_id: "1", created_at: 99,
+      before_payload: "{\"respawnAt\":null}", after_payload: "{\"respawnAt\":10}",
+      actor_user_id: "100", username: "marc", global_name: "Marc", avatar_hash: "avatar",
+      ip_hash: "secret-hash", user_agent: "secret-agent", country: "ES", colo: "MAD", ray_id: "secret-ray"
+    }] }
+  });
+  const response = await worker.fetch(request("/api/audit?cursor=10&limit=1"), envFor(DB));
+  assert.deepEqual(await response.json(), {
+    items: [{ id: 9, actor: { id: "100", username: "marc", displayName: "Marc", avatarUrl: "https://cdn.discordapp.com/avatars/100/avatar.png" }, action: "timer_updated", record: "1", timestamp: 99, before: { respawnAt: null }, after: { respawnAt: 10 } }],
+    nextCursor: 9
+  });
+  const query = DB.history.find(({ sql }) => sql.includes("FROM session_audit_log"));
+  assert.ok(query.sql.includes("session_id ="));
+  assert.deepEqual(query.args, ["s1", 10, 1]);
+});
+
+test("legacy claim is owner-only and copies then clears legacy data in one batch", async () => {
+  const DB = fakeDb({ auth: user(), first: { "FROM app_meta": null } });
+  const response = await worker.fetch(request("/api/session/claim-legacy", { method: "POST" }), envFor(DB));
+  assert.equal(response.status, 201);
+  const sql = lastBatch(DB).map((statement) => statement.sql).join("\n");
+  assert.match(sql, /INSERT INTO session_timers[\s\S]+SELECT/);
+  assert.match(sql, /INSERT INTO session_audit_log[\s\S]+SELECT/);
+  assert.match(sql, /INSERT INTO app_meta/);
+  assert.match(sql, /DELETE FROM timers/);
+  assert.match(sql, /DELETE FROM audit_log/);
+  assert.ok(lastBatch(DB).some(({ sql: statement, args }) => statement.includes("INSERT INTO session_audit_log") && args.includes("legacy_claimed")));
+  assert.equal((await worker.fetch(request("/api/session/claim-legacy", { method: "POST" }), envFor(fakeDb({ auth: user({ id: "200" }) })))).status, 403);
+  assert.equal((await worker.fetch(request("/api/session/claim-legacy", { method: "POST" }), envFor(fakeDb({ auth: user({ sessionId: "s1", ownerId: "100" }) })))).status, 409);
+});
+
+test("normal resets batch every scoped timer with one audit and expiry uses the exact five-day boundary", async () => {
+  const DB = fakeDb({
+    auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }),
+    all: { "FROM session_timers": [
+      { payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: 10, respawnMinutes: 150 }) },
+      { payload: JSON.stringify({ id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 10, lastLocationId: null }) }
+    ] }
+  });
+  assert.equal((await worker.fetch(request("/api/state/reset-normal", { method: "POST" }), envFor(DB))).status, 200);
+  const statements = lastBatch(DB);
+  assert.equal(statements.filter(({ sql }) => sql.includes("UPDATE session_timers SET payload")).length, 1);
+  assert.equal(statements.filter(({ sql }) => sql.includes("INSERT INTO session_audit_log")).length, 1);
+  assert.ok(statements.some(({ sql }) => sql.includes("last_write_at")));
+
+  const expiryDb = fakeDb();
+  const scheduledTime = 2_000_000_000_000;
+  await worker.scheduled({ scheduledTime }, envFor(expiryDb));
+  const expiry = lastBatch(expiryDb);
+  assert.match(expiry[0].sql, /last_write_at <=/);
+  assert.equal(expiry[0].args[0], scheduledTime - 5 * 24 * 60 * 60 * 1000);
+  assert.match(expiry[1].sql, /DELETE FROM auth_sessions/);
+  assert.equal(expiry[1].args[0], scheduledTime);
 });
