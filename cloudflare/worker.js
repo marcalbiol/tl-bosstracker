@@ -5,7 +5,6 @@ import {
   SESSION_COOKIE,
   STATE_COOKIE,
   createOauthState,
-  deriveStateAction,
   hasSameOrigin,
   hashToken,
   parseCookie,
@@ -16,6 +15,7 @@ import {
 
 const DISCORD_API = "https://discord.com/api/v10";
 const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
+const EXPECTED_UNIQUE_CONFLICT = /UNIQUE constraint failed:\s*(?:session_members\.user_id|boss_sessions\.owner_user_id|app_meta\.key)(?::|$)/i;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -34,7 +34,10 @@ const clearCookie = (name) => cookie(name, "", 0);
 const oauthRedirectUri = (env) => `${new URL(env.APP_ORIGIN).origin}/api/auth/discord/callback`;
 const configured = (env) => {
   if (!env.APP_ORIGIN || !env.DISCORD_CLIENT_ID || !env.DISCORD_CLIENT_SECRET || !env.SESSION_SECRET) return false;
-  try { return Boolean(new URL(env.APP_ORIGIN).origin); } catch { return false; }
+  try {
+    const origin = new URL(env.APP_ORIGIN);
+    return (origin.protocol === "http:" || origin.protocol === "https:") && env.APP_ORIGIN === origin.origin;
+  } catch { return false; }
 };
 
 const avatarUrl = ({ user_id: id, actor_user_id: actorId, id: profileId, avatar_hash: avatar }) => {
@@ -123,6 +126,50 @@ function auditStatement(env, request, context, sessionId, action, recordId, befo
     before == null ? null : JSON.stringify(before),
     after == null ? null : JSON.stringify(after),
     now, meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId
+  );
+}
+
+function stateAuditStatement(env, request, context, update, now) {
+  const meta = operationMetadata(request, env);
+  const payload = JSON.stringify(update);
+  return env.DB.prepare(`
+    INSERT INTO session_audit_log
+      (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
+    SELECT ?1, ?2, NULL,
+      CASE
+        WHEN json_extract(?3, '$.kind') = 'overlay' THEN 'spawn_locations_updated'
+        WHEN json_extract(?3, '$.kind') = 'elite' AND previous.payload IS NOT NULL
+          AND json_extract(previous.payload, '$.lastLocationId') IS NOT json_extract(?3, '$.lastLocationId') THEN 'elite_location_updated'
+        WHEN json_extract(previous.payload, '$.respawnAt') IS NOT NULL
+          AND json_extract(?3, '$.respawnAt') IS NULL THEN 'timer_reset'
+        WHEN previous.payload IS NOT NULL
+          AND json_extract(previous.payload, '$.respawnMinutes') IS NOT json_extract(?3, '$.respawnMinutes') THEN 'respawn_estimate_updated'
+        ELSE 'timer_updated'
+      END,
+      ?4, previous.payload, ?3, ?5, ?6, ?7, ?8, ?9, ?10
+    FROM (
+      SELECT (SELECT payload FROM session_timers WHERE session_id = ?1 AND record_id = ?4) AS payload
+    ) AS previous
+  `).bind(
+    context.session_id, context.user_id, payload, String(update.id), now,
+    meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId
+  );
+}
+
+function normalResetAuditStatement(env, request, context, now) {
+  const meta = operationMetadata(request, env);
+  return env.DB.prepare(`
+    INSERT INTO session_audit_log
+      (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
+    SELECT ?1, ?2, NULL, 'normal_timers_reset', NULL,
+      (SELECT json_group_array(json(payload)) FROM session_timers
+        WHERE session_id = ?1 AND json_extract(payload, '$.kind') = 'normal'),
+      (SELECT json_group_array(json(json_set(payload, '$.respawnAt', json('null')))) FROM session_timers
+        WHERE session_id = ?1 AND json_extract(payload, '$.kind') = 'normal'),
+      ?3, ?4, ?5, ?6, ?7, ?8
+  `).bind(
+    context.session_id, context.user_id, now,
+    meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId
   );
 }
 
@@ -410,12 +457,9 @@ async function patchState(request, env) {
     if (error instanceof HttpError) throw error;
     throw new HttpError(400, error instanceof Error ? error.message : "Invalid data");
   }
-  const previousRow = await env.DB.prepare("SELECT payload FROM session_timers WHERE session_id = ?1 AND record_id = ?2")
-    .bind(context.session_id, String(update.id)).first();
-  const previous = previousRow ? validateStateUpdate(JSON.parse(previousRow.payload)) : null;
   const now = Date.now();
   await env.DB.batch([
-    auditStatement(env, request, context, context.session_id, deriveStateAction(previous, update), String(update.id), previous, update, now),
+    stateAuditStatement(env, request, context, update, now),
     env.DB.prepare(`
       INSERT INTO session_timers (session_id, record_id, payload, updated_at) VALUES (?1, ?2, ?3, ?4)
       ON CONFLICT(session_id, record_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at
@@ -430,19 +474,16 @@ async function resetNormal(request, env) {
   requireOrigin(request);
   requireMember(context);
   if (!canWrite(context)) throw new HttpError(403, "Forbidden");
-  const { results } = await env.DB.prepare("SELECT record_id, payload FROM session_timers WHERE session_id = ?1")
-    .bind(context.session_id).all();
-  const normal = results.map(({ payload }) => validateStateUpdate(JSON.parse(payload))).filter(({ kind }) => kind === "normal");
   const now = Date.now();
-  const before = Object.fromEntries(normal.map((record) => [record.id, record]));
-  const after = Object.fromEntries(normal.map((record) => [record.id, { ...record, respawnAt: null }]));
   await env.DB.batch([
-    ...Object.values(after).map((record) => env.DB.prepare("UPDATE session_timers SET payload = ?1, updated_at = ?2 WHERE session_id = ?3 AND record_id = ?4")
-      .bind(JSON.stringify(record), now, context.session_id, String(record.id))),
-    auditStatement(env, request, context, context.session_id, "normal_timers_reset", null, before, after, now),
+    normalResetAuditStatement(env, request, context, now),
+    env.DB.prepare(`
+      UPDATE session_timers SET payload = json_set(payload, '$.respawnAt', json('null')), updated_at = ?1
+      WHERE session_id = ?2 AND json_extract(payload, '$.kind') = 'normal'
+    `).bind(now, context.session_id),
     touchStatement(env, context.session_id, now)
   ]);
-  return json(after);
+  return json({ reset: true });
 }
 
 async function getAudit(request, env) {
@@ -505,7 +546,7 @@ export default {
       return await route(request, env);
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);
-      if (/UNIQUE|constraint/i.test(error instanceof Error ? error.message : "")) return json({ error: "Conflict" }, 409);
+      if (EXPECTED_UNIQUE_CONFLICT.test(error instanceof Error ? error.message : "")) return json({ error: "Conflict" }, 409);
       return json({ error: "Internal server error" }, 500);
     }
   },

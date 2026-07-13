@@ -48,11 +48,3 @@ export function verifyOauthState(state, secret, now = Date.now()) {
 }
 
 export const hasSameOrigin = (request) => request.headers.get("Origin") === new URL(request.url).origin;
-
-export function deriveStateAction(previous, next) {
-  if (next.kind === "overlay") return "spawn_locations_updated";
-  if (next.kind === "elite" && previous && previous.lastLocationId !== next.lastLocationId) return "elite_location_updated";
-  if (previous?.respawnAt != null && next.respawnAt == null) return "timer_reset";
-  if (previous && previous.respawnMinutes !== next.respawnMinutes) return "respawn_estimate_updated";
-  return "timer_updated";
-}
