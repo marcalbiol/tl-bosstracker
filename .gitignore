@@ -1,0 +1,38 @@
+# Dependencies and package-manager caches
+node_modules/
+.npm/
+
+# Cloudflare and Netlify local state
+.wrangler/
+.netlify/
+.dev.vars
+.dev.vars.*
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+secrets.json
+credentials.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs, coverage, and temporary output
+*.log
+npm-debug.log*
+coverage/
+dist/
+tmp/
+temp/
+*.zip
+
+# Local editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Codex planning artifacts
+docs/superpowers/

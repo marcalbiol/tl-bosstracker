@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#090b12" />
+    <meta name="description" content="Shared Elite territory and normal boss timer for Throne and Liberty." />
+    <title>TL Boss Tracker</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <section id="authGate" class="auth-gate" aria-labelledby="authTitle">
+      <div class="auth-crest" aria-hidden="true">
+        <svg class="tl-mark" viewBox="0 0 80 80"><path d="M12 17h56M40 17v47M20 30l20 34 20-34M26 30h28" /></svg>
+      </div>
+      <p class="eyebrow">Solisium field records</p>
+      <h1 id="authTitle">TL Boss Tracker</h1>
+      <p class="auth-copy">Choose the shared Indomitable server or a private browser session.</p>
+      <form id="authForm" class="auth-form">
+        <label for="pinInput">Indomitable access PIN</label>
+        <input id="pinInput" name="pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="current-password" required autofocus />
+        <button type="submit">Enter Indomitable</button>
+        <p id="authError" class="auth-error" role="alert"></p>
+      </form>
+      <div class="auth-divider"><span>or</span></div>
+      <button id="guestLogin" class="guest-login" type="button">Continue as guest</button>
+      <p class="guest-copy">Guest timers stay only in this browser and never modify a server.</p>
+    </section>
+
+    <div id="appRoot" hidden>
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="TL Boss Tracker home">
+          <svg class="tl-mark" viewBox="0 0 80 80" aria-hidden="true"><path d="M12 17h56M40 17v47M20 30l20 34 20-34M26 30h28" /></svg>
+          <span><small>Throne and Liberty</small><strong>Boss Tracker</strong></span>
+        </a>
+        <div class="top-actions">
+          <button id="spawnAlertToggle" class="spawn-alert-toggle" type="button" aria-pressed="false" title="Enable 10 minute spawn alerts">
+            <span aria-hidden="true">♪</span><strong>10m alerts</strong><small>Off</small>
+          </button>
+          <div class="notifications">
+            <button id="notificationToggle" class="notification-toggle" type="button" aria-expanded="false" aria-controls="notificationPanel" aria-label="Open all tracked boss timers" title="View all tracked boss timers">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg><span class="notification-label">Boss alerts</span><b id="notificationCount">0</b>
+            </button>
+            <section id="notificationPanel" class="notification-panel" aria-label="All boss records" hidden>
+              <header><small>Field dispatch</small><strong>All tracked records</strong></header>
+              <div id="notificationList"><p>No records yet.</p></div>
+            </section>
+          </div>
+          <button id="manualRefresh" class="manual-refresh" type="button" title="Refresh shared timers now">↻ <span>Refresh</span></button>
+          <div class="session-chip"><strong id="sessionLabel">Server: Indomitable</strong><button id="switchSession" type="button">Switch session</button></div>
+        </div>
+      </header>
+
+      <main id="appShell" class="app-shell">
+        <section class="map-viewport" id="mapViewport" aria-label="Boss map">
+          <div class="map-stage" id="mapStage">
+            <img id="mapImage" src="./assets/regions/laslan.png" alt="Laslan boss map" draggable="false" />
+            <div id="spawnOverlay" class="spawn-overlay" aria-hidden="true"></div>
+            <div id="markers" class="markers"></div>
+          </div>
+          <section id="dungeonBoard" class="dungeon-board" aria-label="Dungeons" hidden></section>
+          <div id="zoomControls" class="zoom-controls" aria-label="Map controls">
+            <button id="zoomIn" aria-label="Zoom in">+</button>
+            <button id="zoomOut" aria-label="Zoom out">−</button>
+            <button id="resetView" aria-label="Reset map view">⌖</button>
+            <button id="toggleSpawnOverlay" aria-label="Hide approximate boss locations" aria-pressed="true" title="Toggle approximate boss locations">☠</button>
+          </div>
+          <div id="overlayEditor" class="overlay-editor">
+            <button id="editSpawnOverlay" type="button" aria-pressed="false">Edit locations</button>
+            <button id="restoreSpawnOverlay" type="button" hidden>Restore defaults</button>
+          </div>
+          <div id="mapLegend" class="legend" aria-label="Map legend">
+            <span><i class="legend-dot elite"></i> Last Elite location</span>
+            <span><i class="legend-dot cooldown"></i> Respawning</span>
+            <span><i class="legend-dot ready"></i> Available</span>
+            <span><i class="legend-dot unknown"></i> Unknown</span>
+            <span class="overlay-warning"><i class="legend-skull">☠</i> Approximate and random locations</span>
+          </div>
+        </section>
+
+        <aside class="tracker-panel">
+          <nav class="tracker-tabs" aria-label="Tracker type">
+            <button class="tracker-tab is-active" data-tracker="elite">Elite Bosses ★★★</button>
+            <button class="tracker-tab" data-tracker="normal">Normal Bosses</button>
+            <button class="tracker-tab" data-tracker="dungeon">Dungeons</button>
+          </nav>
+
+          <section id="eliteView" class="elite-view">
+            <header class="elite-intro">
+              <div><p class="eyebrow">Confirmed cycle</p><h2>One Elite per territory</h2></div>
+              <strong>04:00:00</strong>
+              <p>The next Elite can use any boss location inside its territory. Locations are approximate and the spawn is random.</p>
+            </header>
+            <div id="eliteCards" class="elite-cards" aria-label="Elite territory timers"></div>
+            <section class="elite-control" aria-live="polite">
+              <div class="control-heading">
+                <div class="elite-sigil" aria-hidden="true">✦</div>
+                <div><p class="eyebrow">Selected territory</p><h2 id="eliteName">Laslan Elite</h2><p id="eliteStatus" class="status unknown">Unknown</p></div>
+              </div>
+              <time id="eliteCountdown" class="hero-countdown">--:--:--</time>
+              <div class="confirmed-rule"><span>Confirmed</span><strong>4 hour respawn after defeat</strong></div>
+              <label class="location-field" for="eliteLocation">Last known boss location
+                <select id="eliteLocation"></select>
+              </label>
+              <p id="eliteRespawnTime" class="respawn-time">No kill time recorded</p>
+              <p class="rotation-note">This is the last sighting. The next Elite may rotate to another boss location.</p>
+              <button id="killElite" class="primary-action elite-action" type="button"><span>Mark Elite defeated</span></button>
+              <div class="secondary-actions">
+                <button id="editEliteTime" type="button">Enter kill time</button>
+                <button id="resetElite" type="button">Reset Elite</button>
+              </div>
+            </section>
+          </section>
+
+          <section id="normalView" class="normal-view" hidden>
+            <div class="normal-toolbar">
+              <select id="normalFilter" aria-label="Filter normal bosses">
+                <option value="all">All states</option>
+                <option value="ready">Available</option>
+                <option value="cooldown">Respawning</option>
+                <option value="unknown">Unknown</option>
+              </select>
+            </div>
+            <nav id="regionNav" class="region-nav" aria-label="Map territories">
+              <button class="region-button is-active" data-region="laslan">Laslan</button>
+              <button class="region-button" data-region="stonegard">Stonegard</button>
+              <button class="region-button" data-region="talandre">Talandre</button>
+              <button class="region-button" data-region="nix">Nix</button>
+            </nav>
+            <section class="normal-control" aria-live="polite">
+              <div class="control-heading compact">
+                <div class="normal-sigil" aria-hidden="true">◆</div>
+                <div><p id="normalSelectionLabel" class="eyebrow">Selected boss</p><h2 id="bossName">Fonos Basin</h2><p id="bossStatus" class="status unknown">Unknown</p></div>
+              </div>
+              <div class="normal-timer-row">
+                <time id="countdown" class="normal-countdown">--:--:--</time>
+                <label for="normalMinutes">Estimate
+                  <span><input id="normalMinutes" type="number" min="120" max="180" step="5" value="150" /><b>min</b></span>
+                </label>
+              </div>
+              <p class="uncertain-rule">Estimated 2–3 hour respawn — not confirmed</p>
+              <p id="respawnTime" class="respawn-time">No kill time recorded</p>
+              <button id="killBoss" class="primary-action" type="button"><span>Mark boss defeated</span></button>
+              <div class="secondary-actions normal-actions">
+                <button id="editTime" type="button">Enter kill time</button>
+                <button id="resetBoss" type="button">Reset boss</button>
+                <button id="resetNormalTimers" type="button">Reset all normal timers</button>
+              </div>
+            </section>
+            <section class="next-alert" aria-labelledby="nextTitle">
+              <div><p class="eyebrow">Current view</p><h3 id="nextTitle">No upcoming bosses</h3></div>
+              <div id="nextBosses" class="next-bosses"><p>Start a normal timer to see upcoming bosses.</p></div>
+            </section>
+            <section class="upcoming">
+              <header><h3 id="listTitle">Boss locations</h3><span id="bossCount">0 / 0</span></header>
+              <ol id="bossList"></ol>
+            </section>
+          </section>
+        </aside>
+      </main>
+      <footer class="app-footer">Made by Muraji</footer>
+    </div>
+
+    <dialog id="timeDialog">
+      <form method="dialog">
+        <h2 id="timeDialogTitle">Enter kill time</h2>
+        <p id="timeDialogText">The next appearance will be calculated from this time.</p>
+        <label for="respawnInput">Defeated at</label>
+        <input id="respawnInput" type="datetime-local" required />
+        <div class="dialog-actions">
+          <button value="cancel">Cancel</button>
+          <button id="saveTime" value="default" class="dialog-primary">Save time</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

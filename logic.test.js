@@ -1,0 +1,179 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canRefresh, clampNormalMinutes, clampZoom, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getStatus, migrateLegacyElites, normalizeEliteRecord, normalizeNormalRecord, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
+
+test("uses a fixed four-hour Elite timer and a 150-minute normal default", () => {
+  assert.equal(ELITE_RESPAWN_MINUTES, 240);
+  assert.equal(NORMAL_DEFAULT_MINUTES, 150);
+  assert.equal(getRespawnAt(1_000, ELITE_RESPAWN_MINUTES), 14_401_000);
+});
+
+test("keeps normal estimates between two and three hours", () => {
+  assert.equal(clampNormalMinutes("90"), 120);
+  assert.equal(clampNormalMinutes("165"), 165);
+  assert.equal(clampNormalMinutes("240"), 180);
+  assert.equal(clampNormalMinutes(""), 150);
+  assert.deepEqual(normalizeNormalRecord({ respawnAt: 9_000, respawnMinutes: 210 }), {
+    kind: "normal", respawnAt: 9_000, respawnMinutes: 180
+  });
+});
+
+test("normalizes a territory Elite record", () => {
+  assert.deepEqual(normalizeEliteRecord("laslan", { respawnAt: 9_000, lastLocationId: 2 }), {
+    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2
+  });
+});
+
+test("keeps dungeon respawns fixed at four hours", () => {
+  assert.deepEqual(normalizeNormalRecord({ respawnAt: 9_000, respawnMinutes: 150 }, 240), {
+    kind: "normal", respawnAt: 9_000, respawnMinutes: 240
+  });
+});
+
+test("limits shared-state polling and manual refreshes", () => {
+  assert.equal(SHARED_STATE_POLL_MS, 120_000);
+  assert.equal(MANUAL_REFRESH_COOLDOWN_MS, 15_000);
+  assert.equal(canRefresh(10_000, 24_999), false);
+  assert.equal(canRefresh(10_000, 25_000), true);
+});
+
+test("migrates the most recent legacy Elite death into its territory", () => {
+  const items = [
+    { id: 1, kind: "zone", region: "laslan" },
+    { id: 2, kind: "zone", region: "laslan" },
+    { id: 11, kind: "zone", region: "stonegard" }
+  ];
+  const remote = {
+    1: { id: 1, elite: true, respawnAt: 1_000 + 180 * 60_000, respawnMinutes: 180 },
+    2: { id: 2, elite: true, respawnAt: 2_000 + 180 * 60_000, respawnMinutes: 180 }
+  };
+  const migrated = migrateLegacyElites(items, remote);
+  assert.equal(migrated.elites.laslan.respawnAt, 2_000 + 240 * 60_000);
+  assert.equal(migrated.elites.laslan.lastLocationId, 2);
+  assert.deepEqual(migrated.normalUpdates.map(({ id }) => id), [1, 2]);
+  assert.equal(migrated.elites.stonegard.respawnAt, null);
+});
+
+test("keeps the Elite map location when migrating the new content type", () => {
+  const items = [{ id: 12, region: "laslan", kind: "normal", contentType: "zone" }];
+  const remote = { 12: { id: 12, elite: true, respawnAt: 10_000, respawnMinutes: 180 } };
+  const migrated = migrateLegacyElites(items, remote);
+
+  assert.equal(migrated.elites.laslan.lastLocationId, 12);
+});
+
+test("does not overwrite an existing territory Elite during migration", () => {
+  const existing = { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 99_000, lastLocationId: 1 };
+  const migrated = migrateLegacyElites([{ id: 1, kind: "zone", region: "laslan" }], {
+    "elite:laslan": existing,
+    1: { id: 1, elite: true, respawnAt: 50_000, respawnMinutes: 180 }
+  });
+  assert.deepEqual(migrated.elites.laslan, existing);
+});
+
+test("reports ready bosses and clamps their timer to zero", () => {
+  assert.deepEqual(getStatus(5_000, 6_000), { state: "ready", ready: true, remaining: 0, elapsed: 1_000 });
+});
+
+test("reports bosses without a timestamp as unknown", () => {
+  assert.deepEqual(getStatus(null, 6_000), { state: "unknown", ready: false, remaining: 0 });
+});
+
+test("reports future respawns as cooldown", () => {
+  assert.deepEqual(getStatus(9_000, 6_000), { state: "cooldown", ready: false, remaining: 3_000 });
+});
+
+test("formats a remaining duration as HH:MM:SS", () => {
+  assert.equal(formatDuration(13_338_000), "03:42:18");
+});
+
+test("orders respawning, ready, then unknown bosses", () => {
+  const bosses = [
+    { id: 1, respawnAt: null },
+    { id: 2, respawnAt: 9_000 },
+    { id: 3, respawnAt: 7_000 },
+    { id: 4, respawnAt: 0 }
+  ];
+  assert.deepEqual(sortByRespawn(bosses, 5_000).map(({ id }) => id), [3, 2, 4, 1]);
+});
+
+test("keeps map zoom between 75% and 250%", () => {
+  assert.equal(clampZoom(0.5), 0.75);
+  assert.equal(clampZoom(3), 2.5);
+});
+
+test("assigns bosses to the four map regions", () => {
+  assert.equal(getRegion(20, 20), "laslan");
+  assert.equal(getRegion(30, 70), "stonegard");
+  assert.equal(getRegion(75, 25), "talandre");
+  assert.equal(getRegion(75, 75), "nix");
+});
+
+test("resets one record or all normal records without touching Elites", () => {
+  const records = [
+    { id: 1, kind: "normal", respawnAt: 123 },
+    { id: 2, kind: "normal", respawnAt: 456 },
+    { id: "elite:laslan", kind: "elite", respawnAt: 789 }
+  ];
+  resetRecord(records[0]);
+  assert.equal(records[0].respawnAt, null);
+  resetNormalRecords(records);
+  assert.equal(records[1].respawnAt, null);
+  assert.equal(records[2].respawnAt, 789);
+});
+
+test("returns only the three closest active respawns", () => {
+  const bosses = [
+    { id: 1, respawnAt: null }, { id: 2, respawnAt: 9_000 },
+    { id: 3, respawnAt: 7_000 }, { id: 4, respawnAt: 8_000 },
+    { id: 5, respawnAt: 6_000 }, { id: 6, respawnAt: 0 }
+  ];
+  assert.deepEqual(getNextBosses(bosses, 5_000).map(({ id }) => id), [5, 3, 4]);
+});
+
+test("does not claim three upcoming bosses when no timer is active", () => {
+  assert.equal(getNextBossesLabel(0), "No upcoming bosses");
+  assert.equal(getNextBossesLabel(1), "1 upcoming boss");
+  assert.equal(getNextBossesLabel(3), "3 upcoming bosses");
+});
+
+test("shows every dungeon together while open-world zones stay regional", () => {
+  const items = [
+    { id: 1, kind: "zone", region: "laslan" },
+    { id: 2, kind: "zone", region: "stonegard" },
+    { id: 101, kind: "dungeon", region: "laslan" },
+    { id: 102, kind: "dungeon", region: "stonegard" }
+  ];
+  assert.deepEqual(getItemsForMode(items, "dungeon", "laslan").map(({ id }) => id), [101, 102]);
+  assert.deepEqual(getItemsForMode(items, "zone", "laslan").map(({ id }) => id), [1]);
+});
+
+test("counts active respawns globally for notifications", () => {
+  const items = [{ respawnAt: 8_000 }, { respawnAt: 9_000 }, { respawnAt: 0 }, { respawnAt: null }];
+  assert.equal(getActiveRespawnCount(items, 5_000), 2);
+});
+
+test("returns every known notification with available records first", () => {
+  const records = [
+    { id: 1, respawnAt: 9_000 },
+    { id: 2, respawnAt: null },
+    { id: 3, respawnAt: 0 },
+    { id: 4, respawnAt: 8_000 },
+    { id: 5, respawnAt: 10_000 },
+    { id: 6, respawnAt: 11_000 }
+  ];
+  assert.deepEqual(getAllNotifications(records, 5_000).map(({ id }) => id), [3, 4, 1, 5, 6]);
+});
+
+test("alerts once when a boss enters the final ten minute window", () => {
+  const now = 1_000_000;
+  const records = [
+    { id: 1, respawnAt: now + 10 * 60_000 },
+    { id: 2, respawnAt: now + 10 * 60_000 + 1 },
+    { id: 3, respawnAt: now - 1 },
+    { id: 4, respawnAt: null }
+  ];
+
+  assert.deepEqual(getImminentAlerts(records, new Set(), now).map(({ id }) => id), [1]);
+  assert.deepEqual(getImminentAlerts(records, new Set([`1:${records[0].respawnAt}`]), now), []);
+});
