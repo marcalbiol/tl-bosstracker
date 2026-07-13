@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Cloudflare Workers" src="https://img.shields.io/badge/Cloudflare-Workers-F38020?logo=cloudflare&logoColor=white">
   <img alt="Cloudflare D1" src="https://img.shields.io/badge/Persistence-Cloudflare_D1-F38020">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-45_passing-3da35a">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-41_passing-3da35a">
   <img alt="No framework" src="https://img.shields.io/badge/frontend-vanilla_JS-f7df1e?logo=javascript&logoColor=111">
 </p>
 
@@ -80,6 +80,7 @@ The frontend is plain HTML, CSS, and JavaScript. Static files are served without
 ├── assets/regions/          Territory maps
 ├── cloudflare/worker.js     Authentication and shared-state API
 ├── migrations/              D1 schema migrations
+├── netlify-redirect/        Legacy Netlify redirect to Cloudflare
 ├── app.js                   UI, timers, sync, alerts, and interactions
 ├── logic.js                 Testable timer/domain logic
 ├── zones.js                 Regions, boss locations, and dungeons

@@ -1,4 +1,4 @@
-import { SESSION_COOKIE, createSessionToken, isAuthorized, isPinValid } from "../netlify/auth-utils.mjs";
+import { SESSION_COOKIE, createSessionToken, isAuthorized, isPinValid } from "./auth-utils.js";
 import { validateStateUpdate } from "../state-schema.js";
 import { createHmac } from "node:crypto";
 

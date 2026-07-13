@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createSessionToken, isAuthorized, isPinValid } from "./netlify/auth-utils.mjs";
+import { createSessionToken, isAuthorized, isPinValid } from "./cloudflare/auth-utils.js";
 
 test("validates the shared PIN without accepting different values", () => {
   assert.equal(isPinValid("2408", "2408"), true);
