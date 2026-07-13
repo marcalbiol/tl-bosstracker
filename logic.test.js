@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canRefresh, clampNormalMinutes, clampZoom, createRequestGate, filterAlertRecords, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getRoleCapabilities, getSharedCacheKey, getStatus, migrateAlertPreference, migrateLegacyElites, normalizeEliteRecord, normalizeNormalRecord, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
+import { ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canRefresh, clampNormalMinutes, clampZoom, createRequestGate, filterAlertRecords, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getRoleCapabilities, getSharedCacheKey, getStatus, migrateAlertPreference, migrateLegacyElites, normalizeEliteRecord, normalizeNormalRecord, reloadAfterRelease, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
 
 test("rejects responses superseded by a newer request or invalidation", () => {
   const gate = createRequestGate();
@@ -10,6 +10,16 @@ test("rejects responses superseded by a newer request or invalidation", () => {
   assert.equal(gate.isCurrent(first), false);
   gate.invalidate();
   assert.equal(gate.isCurrent(second), false);
+});
+
+test("releases shared mutation state before reloading after failure", async () => {
+  const order = [];
+  const result = await reloadAfterRelease(
+    () => order.push("released"),
+    async () => { order.push("reloaded"); return true; }
+  );
+  assert.equal(result, true);
+  assert.deepEqual(order, ["released", "reloaded"]);
 });
 
 test("derives editing and session actions from guest and member roles", () => {

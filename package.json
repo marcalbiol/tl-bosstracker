@@ -3,10 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test",
-    "start": "node server.js"
+    "test": "node --test"
   },
   "devDependencies": {
+    "miniflare": "^4.20260708.1",
     "wrangler": "^4.110.0"
   }
 }

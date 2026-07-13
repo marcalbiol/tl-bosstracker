@@ -6,7 +6,7 @@ const regions = new Set(["laslan", "stonegard", "talandre", "nix"]);
 const zoneRegions = new Map(ZONES.map(({ id, region }) => [id, region]));
 
 const validateRespawn = (respawnAt) => {
-  if (respawnAt !== null && (!Number.isFinite(respawnAt) || respawnAt < 0)) throw new Error("Invalid respawnAt");
+  if (respawnAt !== null && (!Number.isInteger(respawnAt) || respawnAt < 0 || respawnAt > 8_640_000_000_000_000)) throw new Error("Invalid respawnAt");
 };
 
 export function validateStateUpdate(value) {

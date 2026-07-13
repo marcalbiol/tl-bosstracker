@@ -16,6 +16,15 @@ test("accepts only known timer and elite fields", () => {
   assert.throws(() => validateStateUpdate({ id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 1, lastLocationId: 11 }), /location/i);
 });
 
+test("accepts only integer timestamps in the JavaScript Date range", () => {
+  const maxDate = 8_640_000_000_000_000;
+  assert.equal(validateStateUpdate({ id: 1, respawnAt: 0 }).respawnAt, 0);
+  assert.equal(validateStateUpdate({ id: 1, respawnAt: maxDate }).respawnAt, maxDate);
+  for (const respawnAt of [1e308, 1.5, maxDate + 1]) {
+    assert.throws(() => validateStateUpdate({ id: 1, respawnAt }), /respawnAt/i);
+  }
+});
+
 test("accepts only bounded spawn overlay points for known regions", () => {
   assert.deepEqual(validateStateUpdate({
     id: "overlay:laslan", kind: "overlay", region: "laslan", points: [{ x: 10, y: 20 }], ignored: true

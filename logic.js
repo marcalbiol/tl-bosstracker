@@ -19,6 +19,11 @@ export function createRequestGate() {
   };
 }
 
+export async function reloadAfterRelease(release, reload) {
+  release();
+  return reload();
+}
+
 export const getRoleCapabilities = (mode, role) => ({
   canEdit: mode === "guest" || role === "owner" || role === "writer",
   isOwner: mode === "shared" && role === "owner",

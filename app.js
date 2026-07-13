@@ -21,6 +21,7 @@ import {
   migrateAlertPreference,
   normalizeEliteRecord,
   normalizeNormalRecord,
+  reloadAfterRelease,
   resetNormalRecords,
   resetRecord,
   sortByRespawn
@@ -934,17 +935,24 @@ $("#resetNormalTimers").addEventListener("click", async () => {
   const request = sharedStateRequests.begin();
   sharedStateBusy = true;
   render();
+  let reload = false;
   try {
     await api("/api/state/reset-normal", { method: "POST" });
     if (!sharedStateRequests.isCurrent(request)) return;
-    sharedStateBusy = false;
-    if (await loadSharedState()) notify("All normal timers reset");
+    reload = true;
   } catch (error) {
-    if (sharedStateRequests.isCurrent(request)) await handleApiFailure(error);
+    if (sharedStateRequests.isCurrent(request)) {
+      await handleApiFailure(error);
+      reload = authorized && Boolean(activeSession);
+    }
   } finally {
     if (sharedStateRequests.isCurrent(request)) {
-      sharedStateBusy = false;
-      render();
+      if (reload) {
+        if (await reloadAfterRelease(() => { sharedStateBusy = false; render(); }, loadSharedState)) notify("All normal timers reset");
+      } else {
+        sharedStateBusy = false;
+        render();
+      }
     }
   }
 });

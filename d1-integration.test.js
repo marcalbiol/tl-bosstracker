@@ -1,0 +1,254 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { Miniflare } from "miniflare";
+import worker from "./cloudflare/worker.js";
+import { SESSION_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
+
+const origin = "https://tracker.example";
+const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql"];
+
+async function harness(t) {
+  const mf = new Miniflare({
+    scriptPath: resolve("cloudflare/worker.js"),
+    modules: true,
+    modulesRoot: resolve("."),
+    modulesRules: [{ type: "ESModule", include: ["**/*.js"], fallthrough: true }],
+    compatibilityDate: "2026-07-11",
+    compatibilityFlags: ["nodejs_compat"],
+    d1Databases: ["DB"]
+  });
+  t.after(() => mf.dispose());
+  const db = await mf.getD1Database("DB");
+  for (const file of files) {
+    const migration = await readFile(new URL(`./migrations/${file}`, import.meta.url), "utf8");
+    for (const statement of migration.split(";").map((sql) => sql.trim()).filter(Boolean)) await db.prepare(statement).run();
+  }
+  return db;
+}
+
+const env = (DB) => ({
+  DB,
+  ASSETS: { fetch: () => new Response("asset") },
+  APP_ORIGIN: origin,
+  DISCORD_CLIENT_ID: "client",
+  DISCORD_CLIENT_SECRET: "provider-secret",
+  SESSION_SECRET: "session-secret",
+  INITIAL_OWNER_DISCORD_ID: "100"
+});
+
+const apiRequest = (path, token, options = {}) => new Request(`${origin}${path}`, {
+  method: options.method || "GET",
+  headers: {
+    Cookie: `${SESSION_COOKIE}=${token}`,
+    ...(options.method && options.method !== "GET" ? { Origin: origin } : {}),
+    ...(options.body === undefined ? {} : { "Content-Type": "application/json" })
+  },
+  body: options.body === undefined ? undefined : JSON.stringify(options.body)
+});
+
+async function user(db, id, token = `token-${id}`) {
+  const now = Date.now();
+  await db.batch([
+    db.prepare("INSERT INTO discord_users (id, username, updated_at) VALUES (?1, ?2, ?3)").bind(id, `user-${id}`, now),
+    db.prepare("INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)")
+      .bind(hashToken(token), id, now, now + 60_000)
+  ]);
+  return token;
+}
+
+async function session(db, { id = "s1", owner = "100", invite = null, lastWrite = 1_000 } = {}) {
+  await db.batch([
+    db.prepare("INSERT INTO boss_sessions (id, name, owner_user_id, invite_hash, created_at, last_write_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)")
+      .bind(id, id, owner, invite && hashToken(invite), lastWrite),
+    db.prepare("INSERT INTO session_members (user_id, session_id, can_write, joined_at) VALUES (?1, ?2, 1, 1)").bind(owner, id)
+  ]);
+}
+
+const scalar = async (db, sql, ...args) => (await db.prepare(sql).bind(...args).first()).value;
+
+function raceDb(db, beforeBatch) {
+  let pending = true;
+  return {
+    prepare: (sql) => db.prepare(sql),
+    async batch(statements) {
+      if (pending) {
+        pending = false;
+        await beforeBatch(db);
+      }
+      return db.batch(statements);
+    }
+  };
+}
+
+test("real D1 enforces one membership, cascades, and rolls back a failed batch", async (t) => {
+  const db = await harness(t);
+  await user(db, "100");
+  await user(db, "200");
+  await session(db);
+  await assert.rejects(db.batch([
+    db.prepare("INSERT INTO session_members (user_id, session_id, can_write, joined_at) VALUES ('200', 's1', 0, 1)"),
+    db.prepare("INSERT INTO session_audit_log (session_id, action, created_at, ip_hash, country, colo, user_agent, ray_id) VALUES ('missing', 'x', 1, 'x', 'x', 'x', 'x', 'x')")
+  ]));
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_members WHERE user_id='200'"), 0);
+
+  await db.prepare("INSERT INTO boss_sessions (id, name, owner_user_id, created_at, last_write_at) VALUES ('s2', 's2', '200', 1, 1)").run();
+  await db.prepare("INSERT INTO session_members (user_id, session_id, can_write, joined_at) VALUES ('200', 's1', 0, 1)").run();
+  await assert.rejects(db.prepare("INSERT INTO session_members (user_id, session_id, can_write, joined_at) VALUES ('200', 's2', 0, 1)").run());
+  await db.prepare("DELETE FROM boss_sessions WHERE id='s1'").run();
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_members WHERE session_id='s1'"), 0);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM discord_users"), 2);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM auth_sessions"), 2);
+});
+
+test("a stale writer cannot mutate or audit after demotion", async (t) => {
+  const db = await harness(t);
+  await user(db, "100");
+  const token = await user(db, "200");
+  await session(db);
+  await db.prepare("INSERT INTO session_members (user_id, session_id, can_write, joined_at) VALUES ('200', 's1', 1, 1)").run();
+  const invalid = await worker.fetch(apiRequest("/api/state", token, { method: "PATCH", body: { id: 1, respawnAt: 1e308 } }), env(db));
+  assert.equal(invalid.status, 400);
+  const guarded = raceDb(db, (real) => real.prepare("UPDATE session_members SET can_write=0 WHERE user_id='200'").run());
+  const response = await worker.fetch(apiRequest("/api/state", token, { method: "PATCH", body: { id: 1, respawnAt: 10 } }), env(guarded));
+  assert.equal(response.status, 403);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_timers"), 0);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_audit_log"), 0);
+  assert.equal(await scalar(db, "SELECT last_write_at AS value FROM boss_sessions WHERE id='s1'"), 1_000);
+});
+
+test("a revoked invite cannot join from a stale lookup", async (t) => {
+  const db = await harness(t);
+  await user(db, "100");
+  const token = await user(db, "200");
+  await session(db, { invite: "invite" });
+  const guarded = raceDb(db, (real) => real.prepare("UPDATE boss_sessions SET invite_hash=NULL WHERE id='s1'").run());
+  const response = await worker.fetch(apiRequest("/api/session/join", token, { method: "POST", body: { code: "invite" } }), env(guarded));
+  assert.equal(response.status, 404);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_members WHERE user_id='200'"), 0);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_audit_log"), 0);
+  assert.equal(await scalar(db, "SELECT last_write_at AS value FROM boss_sessions WHERE id='s1'"), 1_000);
+});
+
+test("legacy claim rejects empty data, verifies copies, clears legacy data, and is one-time", async (t) => {
+  const db = await harness(t);
+  const token = await user(db, "100");
+  let response = await worker.fetch(apiRequest("/api/session/claim-legacy", token, { method: "POST" }), env(db));
+  assert.equal(response.status, 409);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM boss_sessions"), 0);
+
+  await db.prepare("INSERT INTO timers (id,payload,updated_at) VALUES ('1','{\"id\":1,\"respawnAt\":null}',1)").run();
+  await db.prepare("INSERT INTO audit_log (created_at,action,record_id,actor_id,ip_hash,country,colo,user_agent,ray_id,after_payload) VALUES (1,'timer_updated','1','legacy','h','ES','MAD','ua','ray','{}')").run();
+  await db.prepare("CREATE TRIGGER ignore_legacy_timer BEFORE INSERT ON session_timers BEGIN SELECT RAISE(IGNORE); END").run();
+  response = await worker.fetch(apiRequest("/api/session/claim-legacy", token, { method: "POST" }), env(db));
+  assert.equal(response.status, 409);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM boss_sessions"), 0);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM timers"), 1);
+  await db.prepare("DROP TRIGGER ignore_legacy_timer").run();
+  response = await worker.fetch(apiRequest("/api/session/claim-legacy", token, { method: "POST" }), env(db));
+  assert.equal(response.status, 201);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_timers"), 1);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_audit_log"), 2);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM timers"), 0);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM audit_log"), 0);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM app_meta WHERE key='legacy_claimed'"), 1);
+  await db.prepare("DELETE FROM session_members WHERE user_id='100'").run();
+  response = await worker.fetch(apiRequest("/api/session/claim-legacy", token, { method: "POST" }), env(db));
+  assert.equal(response.status, 409);
+});
+
+test("real audit is session-isolated, paginated, and excludes operational metadata", async (t) => {
+  const db = await harness(t);
+  const token = await user(db, "100");
+  await user(db, "200");
+  await session(db);
+  await db.prepare("INSERT INTO boss_sessions (id,name,owner_user_id,created_at,last_write_at) VALUES ('s2','s2','200',1,1)").run();
+  for (const [sessionId, createdAt] of [["s1", 1], ["s1", 2], ["s2", 3]]) {
+    await db.prepare("INSERT INTO session_audit_log (session_id,actor_user_id,action,created_at,ip_hash,country,colo,user_agent,ray_id) VALUES (?1,'100','timer_updated',?2,'secret','ES','MAD','agent','ray')").bind(sessionId, createdAt).run();
+  }
+  const response = await worker.fetch(apiRequest("/api/audit?limit=1", token), env(db));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.items.length, 1);
+  assert.equal(body.items[0].timestamp, 2);
+  assert.ok(body.nextCursor);
+  assert.equal(JSON.stringify(body).includes("secret"), false);
+  assert.equal(JSON.stringify(body).includes("agent"), false);
+  const next = await worker.fetch(apiRequest(`/api/audit?cursor=${body.nextCursor}&limit=1`, token), env(db));
+  assert.equal((await next.json()).items[0].timestamp, 1);
+});
+
+test("owner invitation and member writes recheck ownership in their batch", async (t) => {
+  const db = await harness(t);
+  const token = await user(db, "100");
+  await user(db, "200");
+  await session(db);
+  await db.prepare("INSERT INTO session_members (user_id,session_id,can_write,joined_at) VALUES ('200','s1',0,1)").run();
+  let response = await worker.fetch(apiRequest("/api/session/members/200", token, { method: "PATCH", body: { canWrite: true } }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal(await scalar(db, "SELECT can_write AS value FROM session_members WHERE user_id='200'"), 1);
+  response = await worker.fetch(apiRequest("/api/session/members/missing", token, { method: "PATCH", body: { canWrite: true } }), env(db));
+  assert.equal(response.status, 404);
+  response = await worker.fetch(apiRequest("/api/session/invite", token, { method: "POST" }), env(db));
+  assert.equal(response.status, 200);
+  response = await worker.fetch(apiRequest("/api/session/members/200", token, { method: "DELETE" }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_members WHERE user_id='200'"), 0);
+  assert.equal((await db.prepare("SELECT invite_hash FROM boss_sessions WHERE id='s1'").first()).invite_hash, null);
+  await db.prepare("INSERT INTO session_members (user_id,session_id,can_write,joined_at) VALUES ('200','s1',0,1)").run();
+
+  const stale = raceDb(db, (real) => real.prepare("DELETE FROM boss_sessions WHERE id='s1'").run());
+  response = await worker.fetch(apiRequest("/api/session/invite", token, { method: "POST" }), env(stale));
+  assert.equal(response.status, 403);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_audit_log"), 0);
+
+  await session(db, { id: "s2" });
+  await db.prepare("INSERT INTO session_members (user_id,session_id,can_write,joined_at) VALUES ('200','s2',0,1)").run();
+  const staleMember = raceDb(db, (real) => real.prepare("DELETE FROM boss_sessions WHERE id='s2'").run());
+  response = await worker.fetch(apiRequest("/api/session/members/200", token, { method: "PATCH", body: { canWrite: true } }), env(staleMember));
+  assert.equal(response.status, 403);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_audit_log"), 0);
+});
+
+test("a failed reset audit rolls back timer and activity changes", async (t) => {
+  const db = await harness(t);
+  const token = await user(db, "100");
+  await session(db);
+  await db.prepare("INSERT INTO session_timers (session_id,record_id,payload,updated_at) VALUES ('s1','1','{\"id\":1,\"kind\":\"normal\",\"respawnAt\":10}',1)").run();
+  await db.prepare("CREATE TRIGGER fail_audit BEFORE INSERT ON session_audit_log BEGIN SELECT RAISE(ABORT, 'audit failed'); END").run();
+  const originalError = console.error;
+  console.error = () => {};
+  let response;
+  try {
+    response = await worker.fetch(apiRequest("/api/state/reset-normal", token, { method: "POST" }), env(db));
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(response.status, 500);
+  assert.equal(JSON.parse((await db.prepare("SELECT payload FROM session_timers WHERE session_id='s1'").first()).payload).respawnAt, 10);
+  assert.equal(await scalar(db, "SELECT last_write_at AS value FROM boss_sessions WHERE id='s1'"), 1_000);
+});
+
+test("expiry is strict, cascades session data, keeps auth users, reads do not touch, and writes do", async (t) => {
+  const db = await harness(t);
+  const scheduledTime = Date.now();
+  const threshold = scheduledTime - 5 * 24 * 60 * 60 * 1000;
+  const tokens = {};
+  for (const [id, sessionId, lastWrite] of [["100", "old", threshold - 1], ["200", "equal", threshold], ["300", "new", threshold + 1]]) {
+    tokens[id] = await user(db, id);
+    await db.prepare("UPDATE auth_sessions SET expires_at=?1 WHERE user_id=?2").bind(scheduledTime + 60_000, id).run();
+    await session(db, { id: sessionId, owner: id, lastWrite });
+    await db.prepare("INSERT INTO session_timers (session_id,record_id,payload,updated_at) VALUES (?1,'1','{\"id\":1,\"respawnAt\":null}',1)").bind(sessionId).run();
+  }
+  await worker.scheduled({ scheduledTime }, env(db));
+  assert.deepEqual((await db.prepare("SELECT id FROM boss_sessions ORDER BY id").all()).results.map(({ id }) => id), ["equal", "new"]);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_timers WHERE session_id='old'"), 0);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM discord_users"), 3);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM auth_sessions"), 3);
+  await worker.fetch(apiRequest("/api/state", tokens["200"]), env(db));
+  assert.equal(await scalar(db, "SELECT last_write_at AS value FROM boss_sessions WHERE id='equal'"), threshold);
+  const write = await worker.fetch(apiRequest("/api/state", tokens["200"], { method: "PATCH", body: { id: 1, respawnAt: 10 } }), env(db));
+  assert.equal(write.status, 200);
+  assert.ok(await scalar(db, "SELECT last_write_at AS value FROM boss_sessions WHERE id='equal'") > threshold);
+});

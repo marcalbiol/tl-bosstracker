@@ -29,7 +29,7 @@ Every timer begins as Unknown. A kill can be recorded immediately or with a manu
 
 - Discord OAuth sign-in and isolated boss-tracking sessions.
 - Owner, writer, and reader roles enforced by the Worker.
-- Single-use session invite links; removing a member invalidates the current invite.
+- Reusable session invite links until the owner rotates them; removing a member invalidates the current invite.
 - Private guest mode stored only in the current browser.
 - Confirmed shared writes to D1. The browser cache is read-only startup paint, never an offline write queue.
 - Session activity history with actor profiles and sanitized timer summaries. Network and abuse-investigation metadata is not returned by the audit API.
@@ -95,7 +95,7 @@ npx wrangler d1 execute tl-boss-tracker --local --command "PRAGMA foreign_key_ch
 npx wrangler dev
 ```
 
-Wrangler normally serves the application at `http://localhost:8787`. `npm start` is only a lightweight static server; Discord OAuth, Worker APIs, and D1 require Wrangler.
+Wrangler normally serves the complete application at `http://localhost:8787`.
 
 ## Tests and packaging
 

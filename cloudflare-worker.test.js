@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import worker from "./cloudflare/worker.js";
 import { AUTH_TTL_MS, SESSION_COOKIE, STATE_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
 
-function fakeDb({ auth = null, first = {}, all = {}, batchError = null } = {}) {
+function fakeDb({ auth = null, first = {}, all = {}, batchError = null, batchChanges = 1, batchRows = {} } = {}) {
   const history = [];
   const lookup = (values, sql, args) => {
     const entry = Object.entries(values).find(([part]) => sql.includes(part));
@@ -35,7 +35,11 @@ function fakeDb({ auth = null, first = {}, all = {}, batchError = null } = {}) {
     async batch(statements) {
       if (batchError) throw batchError;
       history.push({ kind: "batch", statements: statements.map(({ sql, args }) => ({ sql, args })) });
-      return statements.map(() => ({ success: true }));
+      return statements.map(({ sql, args }, index) => ({
+        success: true,
+        meta: { changes: typeof batchChanges === "function" ? batchChanges(sql, args, index) : batchChanges },
+        results: lookup(batchRows, sql, args) ?? (sql.includes("SELECT b.id, b.name") ? [{ id: "s1", name: "Indomitable" }] : sql.includes(" AS authorized") ? [{ authorized: 1 }] : [])
+      }));
     }
   };
   return DB;
@@ -158,11 +162,23 @@ test("only expected membership/session UNIQUE failures are conflicts", async () 
     request("/api/sessions", { method: "POST" }),
     envFor(fakeDb({ auth: user(), batchError: new Error(message) }))
   );
-  assert.equal((await responseFor("D1_ERROR: UNIQUE constraint failed: session_members.user_id: SQLITE_CONSTRAINT")).status, 409);
-  assert.equal((await responseFor("D1_ERROR: UNIQUE constraint failed: auth_sessions.token_hash: SQLITE_CONSTRAINT")).status, 500);
-  assert.equal((await responseFor("D1_ERROR: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT")).status, 500);
-  assert.equal((await responseFor("D1_ERROR: CHECK constraint failed: can_write IN (0, 1): SQLITE_CONSTRAINT")).status, 500);
-  assert.equal((await responseFor("D1_ERROR: NOT NULL constraint failed: boss_sessions.name: SQLITE_CONSTRAINT")).status, 500);
+  const logs = [];
+  const originalError = console.error;
+  console.error = (line) => logs.push(line);
+  try {
+    assert.equal((await responseFor("D1_ERROR: UNIQUE constraint failed: session_members.user_id: SQLITE_CONSTRAINT")).status, 409);
+    assert.equal((await responseFor("D1_ERROR: UNIQUE constraint failed: auth_sessions.token_hash: SQLITE_CONSTRAINT")).status, 500);
+    assert.equal((await responseFor("D1_ERROR: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT")).status, 500);
+    assert.equal((await responseFor("D1_ERROR: CHECK constraint failed: can_write IN (0, 1): SQLITE_CONSTRAINT")).status, 500);
+    assert.equal((await responseFor("D1_ERROR: NOT NULL constraint failed: boss_sessions.name: SQLITE_CONSTRAINT")).status, 500);
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(logs.length, 4);
+  for (const line of logs) {
+    assert.deepEqual(Object.keys(JSON.parse(line)).sort(), ["errorType", "event", "method", "path"]);
+    assert.equal(line.includes("constraint"), false);
+  }
 });
 
 test("OAuth database failures stay generic 500 errors rather than provider errors", async () => {
@@ -170,15 +186,18 @@ test("OAuth database failures stay generic 500 errors rather than provider error
   const start = await worker.fetch(request("/api/auth/discord", { cookie: null }), env);
   const state = new URL(start.headers.get("location")).searchParams.get("state");
   const originalFetch = globalThis.fetch;
+  const originalError = console.error;
   globalThis.fetch = async (url) => String(url).includes("/oauth2/token")
     ? Response.json({ access_token: "provider-secret" })
     : Response.json({ id: "100", username: "marc" });
   try {
+    console.error = () => {};
     const response = await worker.fetch(request(`/api/auth/discord/callback?code=x&state=${encodeURIComponent(state)}`, { cookie: null, headers: { Cookie: `${STATE_COOKIE}=${state}` } }), env);
     assert.equal(response.status, 500);
     assert.deepEqual(await response.json(), { error: "Internal server error" });
   } finally {
     globalThis.fetch = originalFetch;
+    console.error = originalError;
   }
 });
 
@@ -222,12 +241,12 @@ test("users create one session and join another only through a hashed invite", a
   assert.ok(inviteUpdate.args.includes(hashToken(code)));
   assert.equal(inviteUpdate.args.includes(code), false);
 
-  const joinDb = fakeDb({ auth: user({ id: "200" }), first: { "WHERE invite_hash": { id: "s1", name: "Indomitable" } } });
+  const joinDb = fakeDb({ auth: user({ id: "200" }) });
   const joined = await worker.fetch(request("/api/session/join", { method: "POST", body: { code } }), envFor(joinDb));
   assert.equal(joined.status, 200);
   assert.equal((await joined.json()).role, "reader");
-  assert.ok(lastBatch(joinDb).some(({ sql, args }) => sql.includes("INSERT INTO session_members") && args.includes("s1")));
-  assert.equal((await worker.fetch(request("/api/session/join", { method: "POST", body: { code: "missing" } }), envFor(fakeDb({ auth: user({ id: "200" }) })))).status, 404);
+  assert.ok(lastBatch(joinDb).some(({ sql }) => sql.includes("INSERT INTO session_members") && sql.includes("invite_hash")));
+  assert.equal((await worker.fetch(request("/api/session/join", { method: "POST", body: { code: "missing" } }), envFor(fakeDb({ auth: user({ id: "200" }), batchChanges: 0 })))).status, 404);
 });
 
 test("roles gate writes, state is session-scoped, and timer mutation/audit/touch share one batch", async () => {
@@ -321,12 +340,12 @@ test("legacy claim is owner-only and copies then clears legacy data in one batch
   assert.match(sql, /INSERT INTO app_meta/);
   assert.match(sql, /DELETE FROM timers/);
   assert.match(sql, /DELETE FROM audit_log/);
-  assert.ok(lastBatch(DB).some(({ sql: statement, args }) => statement.includes("INSERT INTO session_audit_log") && args.includes("legacy_claimed")));
+  assert.ok(lastBatch(DB).some(({ sql: statement }) => statement.includes("INSERT INTO session_audit_log") && statement.includes("legacy_claimed")));
   assert.equal((await worker.fetch(request("/api/session/claim-legacy", { method: "POST" }), envFor(fakeDb({ auth: user({ id: "200" }) })))).status, 403);
   assert.equal((await worker.fetch(request("/api/session/claim-legacy", { method: "POST" }), envFor(fakeDb({ auth: user({ sessionId: "s1", ownerId: "100" }) })))).status, 409);
 });
 
-test("normal resets batch every scoped timer with one audit and expiry uses the exact five-day boundary", async () => {
+test("normal resets batch every scoped timer and expiry is strictly older than five days", async () => {
   const DB = fakeDb({
     auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 })
   });
@@ -346,7 +365,8 @@ test("normal resets batch every scoped timer with one audit and expiry uses the 
   const scheduledTime = 2_000_000_000_000;
   await worker.scheduled({ scheduledTime }, envFor(expiryDb));
   const expiry = lastBatch(expiryDb);
-  assert.match(expiry[0].sql, /last_write_at <=/);
+  assert.match(expiry[0].sql, /last_write_at < \?1/);
+  assert.doesNotMatch(expiry[0].sql, /last_write_at <=/);
   assert.equal(expiry[0].args[0], scheduledTime - 5 * 24 * 60 * 60 * 1000);
   assert.match(expiry[1].sql, /DELETE FROM auth_sessions/);
   assert.equal(expiry[1].args[0], scheduledTime);
