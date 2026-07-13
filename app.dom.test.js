@@ -16,8 +16,8 @@ const deferred = () => {
   const promise = new Promise((done) => { resolve = done; });
   return { promise, resolve };
 };
-const profile = (id) => ({ id, username: id, displayName: id, avatarUrl: `https://cdn.example/${id}.png` });
-const active = (role, userId = role, sessionId = `session-${role}`) => ({ user: profile(userId), session: { id: sessionId, name: "Indomitable", role }, canClaimLegacy: false });
+const profile = (id, alias = null) => ({ id, username: id, displayName: id, inGameAlias: alias, avatarUrl: `https://cdn.example/${id}.png` });
+const active = (role, userId = role, sessionId = `session-${role}`) => ({ user: profile(userId), session: { id: sessionId, name: "Indomitable", role } });
 
 function memoryStorage(initial = {}) {
   const values = new Map(Object.entries(initial));
@@ -83,10 +83,10 @@ test("boots through an awaitable hook and keeps guest mutations local", async ()
   assert.ok(JSON.parse(app.storage.getItem("tl-boss-tracker-guest-v1"))[1].respawnAt > Date.now());
 });
 
-test("runs create, query-prefilled join, and conditional legacy claim setup", async () => {
+test("runs create and query-prefilled join setup without legacy claim", async () => {
   const respond = async (path, options = {}) => {
-    if (path === "/api/me") return json({ user: profile("new-user"), session: null, canClaimLegacy: true });
-    if (path === "/api/sessions" || path === "/api/session/join" || path === "/api/session/claim-legacy") return json({});
+    if (path === "/api/me") return json({ user: profile("new-user"), session: null });
+    if (path === "/api/sessions" || path === "/api/session/join") return json({});
     throw new Error(`Unexpected request: ${options.method || "GET"} ${path}`);
   };
   const app = await mount({ url: "http://localhost:8787/?join=invite-code", respond });
@@ -94,7 +94,7 @@ test("runs create, query-prefilled join, and conditional legacy claim setup", as
 
   assert.equal(app.document.querySelector("#sessionSetup").hidden, false);
   assert.equal(app.document.querySelector("#joinCode").value, "invite-code");
-  assert.equal(app.document.querySelector("#claimLegacy").hidden, false);
+  assert.equal(app.document.querySelector("#claimLegacy"), null);
   assert.match(app.document.querySelector("#discordLogin").getAttribute("href"), /returnTo=/);
 
   app.document.querySelector("#createSession").click();
@@ -102,16 +102,26 @@ test("runs create, query-prefilled join, and conditional legacy claim setup", as
   app.document.querySelector("#joinCode").value = "typed-code";
   app.document.querySelector("#joinForm").dispatchEvent(new app.window.Event("submit", { bubbles: true, cancelable: true }));
   await settle();
-  app.document.querySelector("#claimLegacy").click();
-  await settle();
-
   assert.ok(app.requests.some(({ path }) => path === "/api/sessions"));
   assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/session/join").options.body).code, "typed-code");
-  assert.ok(app.requests.some(({ path }) => path === "/api/session/claim-legacy"));
+});
 
-  const withoutClaim = await mount({ respond: async () => json({ user: profile("other"), session: null, canClaimLegacy: false }) });
-  await withoutClaim.module.appReady;
-  assert.equal(withoutClaim.document.querySelector("#claimLegacy").hidden, true);
+test("lets a signed-in user edit their in-game alias", async () => {
+  const app = await mount({ respond: async (path, options) => {
+    if (path === "/api/me" && !options.method) return json(active("writer", "discord-name"));
+    if (path === "/api/me" && options.method === "PATCH") return json({ user: profile("discord-name", JSON.parse(options.body).inGameAlias), session: active("writer").session });
+    if (path === "/api/state") return json({});
+    throw new Error(`Unexpected alias request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  assert.match(app.document.querySelector("#userDisplayName").textContent, /discord-name/);
+  app.document.querySelector("#aliasInput").value = "Muraji";
+  app.document.querySelector("#aliasForm").dispatchEvent(new app.window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+
+  assert.equal(JSON.parse(app.requests.find(({ path, options }) => path === "/api/me" && options.method === "PATCH").options.body).inGameAlias, "Muraji");
+  assert.match(app.document.querySelector("#userDisplayName").textContent, /Muraji/);
 });
 
 async function mountRole(role, extraRespond = async () => json({})) {
@@ -226,7 +236,7 @@ test("namespaces confirmed caches and clears them on logout and kick-style acces
   const lost = await mount({ storage, respond: async (path) => {
     if (path === "/api/me") {
       meCalls += 1;
-      return json(meCalls === 1 ? active("writer", "user-a", "session-a") : { user: profile("user-a"), session: null, canClaimLegacy: false });
+      return json(meCalls === 1 ? active("writer", "user-a", "session-a") : { user: profile("user-a"), session: null });
     }
     if (path === "/api/state") return json({ error: "Forbidden" }, 403);
     throw new Error(`Unexpected access-loss request: ${path}`);

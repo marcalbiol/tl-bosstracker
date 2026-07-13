@@ -50,6 +50,7 @@ const user = ({ id = "100", sessionId = null, ownerId = null, canWrite = 0 } = {
   username: id === "100" ? "marc" : `user-${id}`,
   global_name: id === "100" ? "Marc" : null,
   avatar_hash: id === "100" ? "avatar" : null,
+  in_game_alias: id === "100" ? "Muraji" : null,
   session_id: sessionId,
   session_name: sessionId ? "Indomitable" : null,
   owner_user_id: ownerId,
@@ -206,9 +207,8 @@ test("app sessions can be inspected and revoked but expired or missing sessions 
   const me = await worker.fetch(request("/api/me"), envFor(DB));
   assert.equal(me.status, 200);
   assert.deepEqual(await me.json(), {
-    user: { id: "100", username: "marc", displayName: "Marc", avatarUrl: "https://cdn.discordapp.com/avatars/100/avatar.png" },
-    session: null,
-    canClaimLegacy: true
+    user: { id: "100", username: "marc", displayName: "Marc", inGameAlias: "Muraji", avatarUrl: "https://cdn.discordapp.com/avatars/100/avatar.png" },
+    session: null
   });
   const authQuery = DB.history.find(({ sql }) => sql.includes("FROM auth_sessions a"));
   assert.ok(authQuery.sql.includes("expires_at >"));
@@ -220,6 +220,22 @@ test("app sessions can be inspected and revoked but expired or missing sessions 
   assert.ok(DB.history.some(({ sql, args }) => sql?.includes("DELETE FROM auth_sessions") && args[0] === hashToken("raw-session")));
   assert.equal((await worker.fetch(request("/api/auth", { method: "DELETE", origin: false }), envFor(DB))).status, 403);
   assert.equal((await worker.fetch(request("/api/me"), envFor(fakeDb()))).status, 401);
+});
+
+test("users can update their own in-game alias", async () => {
+  const DB = fakeDb({ auth: user() });
+  const response = await worker.fetch(request("/api/me", { method: "PATCH", body: { inGameAlias: "Muraji TL" } }), envFor(DB));
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).user, {
+    id: "100",
+    username: "marc",
+    displayName: "Marc",
+    inGameAlias: "Muraji TL",
+    avatarUrl: "https://cdn.discordapp.com/avatars/100/avatar.png"
+  });
+  assert.ok(DB.history.some(({ kind, sql, args }) => kind === "run" && sql.includes("UPDATE discord_users SET in_game_alias") && args.includes("Muraji TL")));
+  assert.equal((await worker.fetch(request("/api/me", { method: "PATCH", body: { inGameAlias: "x".repeat(41) } }), envFor(DB))).status, 400);
+  assert.equal((await worker.fetch(request("/api/me", { method: "PATCH", body: { inGameAlias: "Nope" }, origin: false }), envFor(DB))).status, 403);
 });
 
 test("users create one session and join another only through a hashed invite", async () => {
@@ -322,7 +338,7 @@ test("members see sanitized, cursor-paginated audit records", async () => {
   });
   const response = await worker.fetch(request("/api/audit?cursor=10&limit=1"), envFor(DB));
   assert.deepEqual(await response.json(), {
-    items: [{ id: 9, actor: { id: "100", username: "marc", displayName: "Marc", avatarUrl: "https://cdn.discordapp.com/avatars/100/avatar.png" }, action: "timer_updated", record: "1", timestamp: 99, before: { respawnAt: null }, after: { respawnAt: 10 } }],
+    items: [{ id: 9, actor: { id: "100", username: "marc", displayName: "Marc", inGameAlias: null, avatarUrl: "https://cdn.discordapp.com/avatars/100/avatar.png" }, action: "timer_updated", record: "1", timestamp: 99, before: { respawnAt: null }, after: { respawnAt: 10 } }],
     nextCursor: 9
   });
   const query = DB.history.find(({ sql }) => sql.includes("FROM session_audit_log"));
@@ -330,19 +346,9 @@ test("members see sanitized, cursor-paginated audit records", async () => {
   assert.deepEqual(query.args, ["s1", 10, 1]);
 });
 
-test("legacy claim is owner-only and copies then clears legacy data in one batch", async () => {
-  const DB = fakeDb({ auth: user(), first: { "FROM app_meta": null } });
-  const response = await worker.fetch(request("/api/session/claim-legacy", { method: "POST" }), envFor(DB));
-  assert.equal(response.status, 201);
-  const sql = lastBatch(DB).map((statement) => statement.sql).join("\n");
-  assert.match(sql, /INSERT INTO session_timers[\s\S]+SELECT/);
-  assert.match(sql, /INSERT INTO session_audit_log[\s\S]+SELECT/);
-  assert.match(sql, /INSERT INTO app_meta/);
-  assert.match(sql, /DELETE FROM timers/);
-  assert.match(sql, /DELETE FROM audit_log/);
-  assert.ok(lastBatch(DB).some(({ sql: statement }) => statement.includes("INSERT INTO session_audit_log") && statement.includes("legacy_claimed")));
-  assert.equal((await worker.fetch(request("/api/session/claim-legacy", { method: "POST" }), envFor(fakeDb({ auth: user({ id: "200" }) })))).status, 403);
-  assert.equal((await worker.fetch(request("/api/session/claim-legacy", { method: "POST" }), envFor(fakeDb({ auth: user({ sessionId: "s1", ownerId: "100" }) })))).status, 409);
+test("legacy claim route is gone", async () => {
+  const response = await worker.fetch(request("/api/session/claim-legacy", { method: "POST" }), envFor(fakeDb({ auth: user() })));
+  assert.equal(response.status, 404);
 });
 
 test("normal resets batch every scoped timer and expiry is strictly older than five days", async () => {

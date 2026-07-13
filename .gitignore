@@ -23,6 +23,7 @@ credentials.json
 # Logs, coverage, and temporary output
 *.log
 npm-debug.log*
+backups/
 coverage/
 dist/
 tmp/

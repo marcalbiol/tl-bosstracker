@@ -20,7 +20,7 @@ TL Boss Tracker is a shared respawn tracker for *Throne and Liberty*. It covers 
 | Category | Cycle | Scope |
 | --- | --- | --- |
 | Elite bosses | Confirmed 4 hours | One timer per territory, plus the last known boss location |
-| Normal bosses | Estimated 2–3 hours | 30 open-world locations across Laslan, Stonegard, Talandre, and Nix |
+| Normal bosses | Estimated 75 minutes to 3 hours | 30 open-world locations across Laslan, Stonegard, Talandre, and Nix |
 | Dungeon bosses | Confirmed 4 hours | 9 timers in a dedicated view |
 
 Every timer begins as Unknown. A kill can be recorded immediately or with a manual kill time.
@@ -109,6 +109,8 @@ The tests cover domain calculations, Discord authentication, session roles and m
 ## Production operations
 
 Production secrets belong in Cloudflare secret storage and must never be committed. A production environment needs the same five variables listed above with production values and an HTTPS `APP_ORIGIN`.
+
+A rollout checklist for Cloudflare, including how to preserve the current legacy timers by claiming them into the first Discord-backed owner session, lives in [docs/cloudflare-production-rollout.md](C:/Users/marca/Desktop/boss-tracker/docs/cloudflare-production-rollout.md).
 
 Remote D1 migrations and remote deploys are intentionally not documented as copy-paste commands: both require explicit approval from the user. Validate tests, migration integrity, and the Wrangler dry run first, then obtain that approval before changing remote state.
 

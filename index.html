@@ -36,7 +36,6 @@
         <input id="joinCode" name="join" autocomplete="off" required />
         <button type="submit">Join session</button>
       </form>
-      <button id="claimLegacy" class="guest-login" type="button" hidden>Claim Indomitable</button>
       <p id="setupError" class="auth-error" role="alert"></p>
     </section>
 
@@ -68,6 +67,10 @@
           <div class="user-profile">
             <img id="userAvatar" alt="" hidden />
             <span><strong id="userDisplayName">Guest</strong><small><span id="sessionLabel">This browser</span> · <span id="sessionRole">guest</span></small></span>
+            <form id="aliasForm" class="alias-form" hidden>
+              <input id="aliasInput" maxlength="40" placeholder="In-game alias" aria-label="In-game alias" />
+              <button type="submit">Save</button>
+            </form>
           </div>
           <div class="session-chip"><button id="switchSession" type="button">Session</button><button id="logout" type="button">Log out</button></div>
         </div>
@@ -157,10 +160,10 @@
               <div class="normal-timer-row">
                 <time id="countdown" class="normal-countdown">--:--:--</time>
                 <label for="normalMinutes">Estimate
-                  <span><input id="normalMinutes" type="number" min="120" max="180" step="5" value="150" /><b>min</b></span>
+                  <span><input id="normalMinutes" type="number" min="75" max="180" step="5" value="75" /><b>min</b></span>
                 </label>
               </div>
-              <p class="uncertain-rule">Estimated 2–3 hour respawn — not confirmed</p>
+              <p class="uncertain-rule">Estimated 75 minute to 3 hour respawn — not confirmed</p>
               <p id="respawnTime" class="respawn-time">No kill time recorded</p>
               <button id="killBoss" class="primary-action" type="button"><span>Mark boss defeated</span></button>
               <div class="secondary-actions normal-actions">

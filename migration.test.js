@@ -17,6 +17,13 @@ test("the Discord multi-session migration is additive and enforces ownership bou
   assert.match(sql, /session_audit_log_session_id_id/i);
 });
 
+test("the profile alias migration keeps Discord identity separate from the in-game name", () => {
+  const path = new URL("./migrations/0004_user_alias.sql", import.meta.url);
+  assert.equal(existsSync(path), true, "0004 user alias migration must exist");
+  const sql = readFileSync(path, "utf8");
+  assert.match(sql, /ALTER TABLE discord_users ADD COLUMN in_game_alias TEXT/i);
+});
+
 test("Wrangler schedules daily expiry cleanup and contains no secret values", () => {
   const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
   assert.match(config, /"crons"\s*:\s*\[\s*"0 0 \* \* \*"\s*\]/);

@@ -15,8 +15,7 @@ import {
 
 const DISCORD_API = "https://discord.com/api/v10";
 const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
-const EXPECTED_UNIQUE_CONFLICT = /UNIQUE constraint failed:\s*(?:session_members\.user_id|boss_sessions\.owner_user_id|app_meta\.key)(?::|$)/i;
-const EMPTY_LEGACY_CLAIM = /NOT NULL constraint failed:\s*session_audit_log\.session_id/i;
+const EXPECTED_UNIQUE_CONFLICT = /UNIQUE constraint failed:\s*(?:session_members\.user_id|boss_sessions\.owner_user_id)(?::|$)/i;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -53,8 +52,17 @@ const publicUser = (row) => ({
   id: row.user_id || row.actor_user_id || row.id,
   username: row.username,
   displayName: row.global_name || row.username,
+  inGameAlias: row.in_game_alias || null,
   avatarUrl: avatarUrl(row)
 });
+
+function cleanAlias(value) {
+  if (value == null) return null;
+  if (typeof value !== "string") throw new HttpError(400, "Invalid alias");
+  const alias = value.trim();
+  if (alias.length > 40) throw new HttpError(400, "Invalid alias");
+  return alias || null;
+}
 
 async function readJson(request) {
   try {
@@ -68,7 +76,7 @@ async function authContext(request, env) {
   const token = parseCookie(request, SESSION_COOKIE);
   if (!token) return null;
   return env.DB.prepare(`
-    SELECT u.id AS user_id, u.username, u.global_name, u.avatar_hash,
+    SELECT u.id AS user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias,
       b.id AS session_id, b.name AS session_name, b.owner_user_id, b.last_write_at, m.can_write
     FROM auth_sessions a
     JOIN discord_users u ON u.id = a.user_id
@@ -275,16 +283,16 @@ async function discordCallback(request, env) {
 
 async function me(request, env) {
   const context = requireAuth(await authContext(request, env));
-  let canClaimLegacy = false;
-  if (context.user_id === env.INITIAL_OWNER_DISCORD_ID && !context.session_id) {
-    const claim = await env.DB.prepare(`
-      SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM app_meta WHERE key = 'legacy_claimed')
-        AND (EXISTS (SELECT 1 FROM timers) OR EXISTS (SELECT 1 FROM audit_log))
-        THEN 1 ELSE 0 END AS can_claim
-    `).first();
-    canClaimLegacy = claim?.can_claim === 1;
-  }
-  return json({ user: publicUser(context), session: context.session_id ? sessionBody(context) : null, canClaimLegacy });
+  return json({ user: publicUser(context), session: context.session_id ? sessionBody(context) : null });
+}
+
+async function updateMe(request, env) {
+  const context = requireAuth(await authContext(request, env));
+  requireOrigin(request);
+  const alias = cleanAlias((await readJson(request)).inGameAlias);
+  await env.DB.prepare("UPDATE discord_users SET in_game_alias = ?1, updated_at = ?2 WHERE id = ?3")
+    .bind(alias, Date.now(), context.user_id).run();
+  return json({ user: publicUser({ ...context, in_game_alias: alias }), session: context.session_id ? sessionBody(context) : null });
 }
 
 async function logout(request, env) {
@@ -310,46 +318,6 @@ async function createSession(request, env) {
     auditStatement(env, request, context, sessionId, "session_created", null, null, { name }, now)
   ]);
   return json({ id: sessionId, name, role: "owner", canWrite: true, isOwner: true, lastWriteAt: now }, 201);
-}
-
-async function claimLegacy(request, env) {
-  const context = requireAuth(await authContext(request, env));
-  requireOrigin(request);
-  if (context.user_id !== env.INITIAL_OWNER_DISCORD_ID) throw new HttpError(403, "Forbidden");
-  if (context.session_id) throw new HttpError(409, "Already in a session");
-  const now = Date.now();
-  const sessionId = randomUUID();
-  const meta = operationMetadata(request, env);
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO boss_sessions (id, name, owner_user_id, invite_hash, created_at, last_write_at) VALUES (?1, 'Indomitable', ?2, NULL, ?3, ?3)")
-      .bind(sessionId, context.user_id, now),
-    env.DB.prepare("INSERT INTO session_members (user_id, session_id, can_write, joined_at) VALUES (?1, ?2, 1, ?3)")
-      .bind(context.user_id, sessionId, now),
-    env.DB.prepare("INSERT INTO session_timers (session_id, record_id, payload, updated_at) SELECT ?1, id, payload, updated_at FROM timers")
-      .bind(sessionId),
-    env.DB.prepare(`
-      INSERT INTO session_audit_log
-        (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
-      SELECT ?1, NULL, actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id FROM audit_log
-    `).bind(sessionId),
-    env.DB.prepare(`
-      INSERT INTO app_meta (key, value)
-      SELECT 'legacy_claimed', ?1
-      WHERE ((SELECT count(*) FROM timers) + (SELECT count(*) FROM audit_log)) > 0
-        AND (SELECT count(*) FROM timers) = (SELECT count(*) FROM session_timers WHERE session_id = ?1)
-        AND (SELECT count(*) FROM audit_log) = (SELECT count(*) FROM session_audit_log WHERE session_id = ?1)
-    `).bind(sessionId),
-    env.DB.prepare(`
-      INSERT INTO session_audit_log
-        (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
-      VALUES ((SELECT value FROM app_meta WHERE key = 'legacy_claimed' AND value = ?1), ?2, NULL,
-        'legacy_claimed', NULL, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-    `).bind(sessionId, context.user_id, JSON.stringify({ name: "Indomitable" }), now,
-      meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId),
-    env.DB.prepare("DELETE FROM audit_log WHERE EXISTS (SELECT 1 FROM app_meta WHERE key = 'legacy_claimed' AND value = ?1)").bind(sessionId),
-    env.DB.prepare("DELETE FROM timers WHERE EXISTS (SELECT 1 FROM app_meta WHERE key = 'legacy_claimed' AND value = ?1)").bind(sessionId)
-  ]);
-  return json({ id: sessionId, name: "Indomitable", role: "owner", canWrite: true, isOwner: true, lastWriteAt: now }, 201);
 }
 
 async function createInvite(request, env) {
@@ -419,7 +387,7 @@ async function listMembers(request, env) {
   const context = requireAuth(await authContext(request, env));
   requireOwner(context);
   const { results } = await env.DB.prepare(`
-    SELECT u.id AS user_id, u.username, u.global_name, u.avatar_hash, m.can_write
+    SELECT u.id AS user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias, m.can_write
     FROM session_members m JOIN discord_users u ON u.id = m.user_id
     WHERE m.session_id = ?1 ORDER BY m.joined_at
   `).bind(context.session_id).all();
@@ -613,7 +581,7 @@ async function getAudit(request, env) {
   if ((cursor != null && (!Number.isInteger(cursor) || cursor <= 0)) || !Number.isInteger(limit) || limit < 1 || limit > 50) throw new HttpError(400, "Invalid pagination");
   const base = `
     SELECT a.id, a.action, a.record_id, a.before_payload, a.after_payload, a.created_at,
-      u.id AS actor_user_id, u.username, u.global_name, u.avatar_hash
+      u.id AS actor_user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias
     FROM session_audit_log a LEFT JOIN discord_users u ON u.id = a.actor_user_id
     WHERE a.session_id = ?1`;
   const statement = cursor == null
@@ -637,9 +605,9 @@ async function route(request, env) {
   if (pathname === "/api/auth/discord" && request.method === "GET") return startDiscord(request, env);
   if (pathname === "/api/auth/discord/callback" && request.method === "GET") return discordCallback(request, env);
   if (pathname === "/api/me" && request.method === "GET") return me(request, env);
+  if (pathname === "/api/me" && request.method === "PATCH") return updateMe(request, env);
   if (pathname === "/api/auth" && request.method === "DELETE") return logout(request, env);
   if (pathname === "/api/sessions" && request.method === "POST") return createSession(request, env);
-  if (pathname === "/api/session/claim-legacy" && request.method === "POST") return claimLegacy(request, env);
   if (pathname === "/api/session/invite" && request.method === "POST") return createInvite(request, env);
   if (pathname === "/api/session/join" && request.method === "POST") return joinSession(request, env);
   if (pathname === "/api/session/members" && request.method === "GET") return listMembers(request, env);
@@ -663,7 +631,6 @@ export default {
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);
       if (EXPECTED_UNIQUE_CONFLICT.test(error instanceof Error ? error.message : "")) return json({ error: "Conflict" }, 409);
-      if (EMPTY_LEGACY_CLAIM.test(error instanceof Error ? error.message : "")) return json({ error: "No legacy data to claim" }, 409);
       const path = new URL(request.url).pathname;
       console.error(JSON.stringify({ event: "worker_error", method: request.method, path, errorType: error?.name || typeof error }));
       return json({ error: "Internal server error" }, 500);

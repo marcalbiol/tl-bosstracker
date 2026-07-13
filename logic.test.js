@@ -51,17 +51,17 @@ test("isolates shared cache keys by both Discord user and session", () => {
   assert.equal(first, getSharedCacheKey("100", "session-a"));
 });
 
-test("uses a fixed four-hour Elite timer and a 150-minute normal default", () => {
+test("uses a fixed four-hour Elite timer and a 75-minute normal default", () => {
   assert.equal(ELITE_RESPAWN_MINUTES, 240);
-  assert.equal(NORMAL_DEFAULT_MINUTES, 150);
+  assert.equal(NORMAL_DEFAULT_MINUTES, 75);
   assert.equal(getRespawnAt(1_000, ELITE_RESPAWN_MINUTES), 14_401_000);
 });
 
-test("keeps normal estimates between two and three hours", () => {
-  assert.equal(clampNormalMinutes("90"), 120);
+test("keeps normal estimates between 75 minutes and three hours", () => {
+  assert.equal(clampNormalMinutes("60"), 75);
   assert.equal(clampNormalMinutes("165"), 165);
   assert.equal(clampNormalMinutes("240"), 180);
-  assert.equal(clampNormalMinutes(""), 150);
+  assert.equal(clampNormalMinutes(""), 75);
   assert.deepEqual(normalizeNormalRecord({ respawnAt: 9_000, respawnMinutes: 210 }), {
     kind: "normal", respawnAt: 9_000, respawnMinutes: 180
   });

@@ -83,6 +83,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .user-profile span, .user-profile strong, .user-profile small { display: block; min-width: 0; }
 .user-profile strong { max-width: 135px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px var(--body); }
 .user-profile small { max-width: 165px; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font: 500 10px var(--utility); text-transform: capitalize; }
+.alias-form { display: flex; align-items: center; gap: 4px; }
+.alias-form input { width: 108px; height: 27px; padding: 0 7px; border: 1px solid #504531; background: #121521; font: 500 11px var(--body); }
+.alias-form button { height: 27px; padding: 0 7px; border: 1px solid #64533a; background: #1a1d31; font: 600 10px var(--utility); text-transform: uppercase; }
 .session-chip { display: grid; gap: 2px; padding-left: 11px; border-left: 1px solid #504531; }
 .session-chip strong { color: var(--brass-light); font: 600 11px var(--utility); text-transform: uppercase; letter-spacing: .08em; }
 .session-chip button { padding: 0; border: 0; background: transparent; color: var(--muted); text-align: left; font: 500 11px var(--utility); text-decoration: underline; }

@@ -7,7 +7,7 @@ import worker from "./cloudflare/worker.js";
 import { SESSION_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
 
 const origin = "https://tracker.example";
-const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql"];
+const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql"];
 
 async function harness(t) {
   const mf = new Miniflare({
@@ -131,31 +131,25 @@ test("a revoked invite cannot join from a stale lookup", async (t) => {
   assert.equal(await scalar(db, "SELECT last_write_at AS value FROM boss_sessions WHERE id='s1'"), 1_000);
 });
 
-test("legacy claim rejects empty data, verifies copies, clears legacy data, and is one-time", async (t) => {
+test("legacy claim endpoint is removed", async (t) => {
   const db = await harness(t);
   const token = await user(db, "100");
-  let response = await worker.fetch(apiRequest("/api/session/claim-legacy", token, { method: "POST" }), env(db));
-  assert.equal(response.status, 409);
+  const response = await worker.fetch(apiRequest("/api/session/claim-legacy", token, { method: "POST" }), env(db));
+  assert.equal(response.status, 404);
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM boss_sessions"), 0);
+});
 
-  await db.prepare("INSERT INTO timers (id,payload,updated_at) VALUES ('1','{\"id\":1,\"respawnAt\":null}',1)").run();
-  await db.prepare("INSERT INTO audit_log (created_at,action,record_id,actor_id,ip_hash,country,colo,user_agent,ray_id,after_payload) VALUES (1,'timer_updated','1','legacy','h','ES','MAD','ua','ray','{}')").run();
-  await db.prepare("CREATE TRIGGER ignore_legacy_timer BEFORE INSERT ON session_timers BEGIN SELECT RAISE(IGNORE); END").run();
-  response = await worker.fetch(apiRequest("/api/session/claim-legacy", token, { method: "POST" }), env(db));
-  assert.equal(response.status, 409);
-  assert.equal(await scalar(db, "SELECT count(*) AS value FROM boss_sessions"), 0);
-  assert.equal(await scalar(db, "SELECT count(*) AS value FROM timers"), 1);
-  await db.prepare("DROP TRIGGER ignore_legacy_timer").run();
-  response = await worker.fetch(apiRequest("/api/session/claim-legacy", token, { method: "POST" }), env(db));
-  assert.equal(response.status, 201);
-  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_timers"), 1);
-  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_audit_log"), 2);
-  assert.equal(await scalar(db, "SELECT count(*) AS value FROM timers"), 0);
-  assert.equal(await scalar(db, "SELECT count(*) AS value FROM audit_log"), 0);
-  assert.equal(await scalar(db, "SELECT count(*) AS value FROM app_meta WHERE key='legacy_claimed'"), 1);
-  await db.prepare("DELETE FROM session_members WHERE user_id='100'").run();
-  response = await worker.fetch(apiRequest("/api/session/claim-legacy", token, { method: "POST" }), env(db));
-  assert.equal(response.status, 409);
+test("users can edit their own in-game alias", async (t) => {
+  const db = await harness(t);
+  const token = await user(db, "100");
+  let response = await worker.fetch(apiRequest("/api/me", token, { method: "PATCH", body: { inGameAlias: "Muraji" } }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).user.inGameAlias, "Muraji");
+  assert.equal(await scalar(db, "SELECT in_game_alias AS value FROM discord_users WHERE id='100'"), "Muraji");
+
+  response = await worker.fetch(apiRequest("/api/me", token, { method: "PATCH", body: { inGameAlias: "x".repeat(41) } }), env(db));
+  assert.equal(response.status, 400);
+  assert.equal(await scalar(db, "SELECT in_game_alias AS value FROM discord_users WHERE id='100'"), "Muraji");
 });
 
 test("real audit is session-isolated, paginated, and excludes operational metadata", async (t) => {

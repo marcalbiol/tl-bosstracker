@@ -100,7 +100,7 @@ let historyLoading = false;
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
-  authGate: $("#authGate"), discordLogin: $("#discordLogin"), guestLogin: $("#guestLogin"), authError: $("#authError"), sessionSetup: $("#sessionSetup"), setupAvatar: $("#setupAvatar"), setupUser: $("#setupUser"), setupError: $("#setupError"), createSession: $("#createSession"), joinForm: $("#joinForm"), joinCode: $("#joinCode"), claimLegacy: $("#claimLegacy"), setupLogout: $("#setupLogout"), appRoot: $("#appRoot"),
+  authGate: $("#authGate"), discordLogin: $("#discordLogin"), guestLogin: $("#guestLogin"), authError: $("#authError"), sessionSetup: $("#sessionSetup"), setupAvatar: $("#setupAvatar"), setupUser: $("#setupUser"), setupError: $("#setupError"), createSession: $("#createSession"), joinForm: $("#joinForm"), joinCode: $("#joinCode"), setupLogout: $("#setupLogout"), appRoot: $("#appRoot"),
   markers: $("#markers"), spawnOverlay: $("#spawnOverlay"), toggleSpawnOverlay: $("#toggleSpawnOverlay"), editSpawnOverlay: $("#editSpawnOverlay"), restoreSpawnOverlay: $("#restoreSpawnOverlay"), overlayEditor: $("#overlayEditor"), mapImage: $("#mapImage"), mapStage: $("#mapStage"), mapViewport: $("#mapViewport"),
   dungeonBoard: $("#dungeonBoard"), zoomControls: $("#zoomControls"), mapLegend: $("#mapLegend"),
   eliteView: $("#eliteView"), normalView: $("#normalView"), eliteCards: $("#eliteCards"), eliteName: $("#eliteName"),
@@ -110,11 +110,12 @@ const elements = {
   nextTitle: $("#nextTitle"), nextBosses: $("#nextBosses"), listTitle: $("#listTitle"), bossCount: $("#bossCount"), bossList: $("#bossList"),
   notificationToggle: $("#notificationToggle"), notificationPanel: $("#notificationPanel"), notificationCount: $("#notificationCount"), notificationList: $("#notificationList"),
   spawnAlertScope: $("#spawnAlertScope"),
-  manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), memberSessionName: $("#memberSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
+  manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), aliasForm: $("#aliasForm"), aliasInput: $("#aliasInput"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), memberSessionName: $("#memberSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
   respawnInput: $("#respawnInput"), toast: $("#toast")
 };
 const mutationControls = ["#killElite", "#editEliteTime", "#resetElite", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#restoreSpawnOverlay", "#saveTime"];
 const canMutate = () => capabilities.canEdit && (sessionMode === "guest" || (sharedStateReady && !sharedStateBusy));
+const profileLabel = (profile) => profile?.inGameAlias ? `${profile.inGameAlias} · ${profile.displayName}` : profile?.displayName || "Guest";
 
 const normalPayload = ({ id, respawnAt, respawnMinutes }) => ({ id, kind: "normal", respawnAt, respawnMinutes });
 const elitePayload = ({ id, region, respawnAt, lastLocationId }) => ({ id, kind: "elite", region, respawnAt, lastLocationId });
@@ -235,8 +236,7 @@ function showSetup() {
   elements.sessionSetup.hidden = false;
   elements.setupAvatar.src = currentUser.avatarUrl;
   elements.setupAvatar.alt = `${currentUser.displayName}'s Discord avatar`;
-  elements.setupUser.textContent = currentUser.displayName;
-  elements.claimLegacy.hidden = !currentUser.canClaimLegacy;
+  elements.setupUser.textContent = profileLabel(currentUser);
   const invite = new URL(location.href).searchParams.get("join");
   if (invite) elements.joinCode.value = invite;
 }
@@ -536,7 +536,9 @@ async function showTracker() {
   if (sessionMode === "guest") sharedStateReady = true;
   elements.sessionLabel.textContent = sessionMode === "guest" ? "This browser" : activeSession.name;
   elements.sessionRole.textContent = sessionMode === "guest" ? "guest" : activeSession.role;
-  elements.userDisplayName.textContent = sessionMode === "guest" ? "Guest" : currentUser.displayName;
+  elements.userDisplayName.textContent = sessionMode === "guest" ? "Guest" : profileLabel(currentUser);
+  elements.aliasForm.hidden = sessionMode === "guest";
+  elements.aliasInput.value = currentUser?.inGameAlias || "";
   elements.userAvatar.hidden = sessionMode === "guest";
   if (currentUser) {
     elements.userAvatar.src = currentUser.avatarUrl;
@@ -566,7 +568,7 @@ async function checkAuth() {
 async function refreshMe() {
   try {
     const result = await api("/api/me", { cache: "no-store" });
-    currentUser = { ...result.user, canClaimLegacy: result.canClaimLegacy };
+    currentUser = result.user;
     activeSession = result.session;
     if (!activeSession) {
       clearSharedState();
@@ -618,7 +620,7 @@ function profileNode(profile) {
   avatar.src = profile.avatarUrl;
   avatar.alt = "";
   const name = document.createElement("strong");
-  name.textContent = profile.displayName;
+  name.textContent = profileLabel(profile);
   wrapper.append(avatar, name);
   return wrapper;
 }
@@ -651,7 +653,7 @@ async function loadMembers() {
 }
 
 const actionLabels = {
-  session_created: "Created session", legacy_claimed: "Claimed legacy data", invite_created: "Generated invite",
+  session_created: "Created session", invite_created: "Generated invite",
   member_joined: "Joined session", member_left: "Left session", member_removed: "Removed member",
   member_write_granted: "Granted writer", member_write_revoked: "Revoked writer", session_deleted: "Deleted session",
   timer_updated: "Updated timer", normal_timers_reset: "Reset normal timers"
@@ -747,7 +749,21 @@ elements.joinForm.addEventListener("submit", (event) => {
   event.preventDefault();
   completeSetup("/api/session/join", { code: elements.joinCode.value.trim() });
 });
-elements.claimLegacy.addEventListener("click", () => completeSetup("/api/session/claim-legacy"));
+elements.aliasForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = elements.aliasForm.querySelector("button");
+  button.disabled = true;
+  try {
+    const result = await api("/api/me", { method: "PATCH", body: { inGameAlias: elements.aliasInput.value } });
+    currentUser = result.user;
+    elements.userDisplayName.textContent = profileLabel(currentUser);
+    notify("Alias saved");
+  } catch (error) {
+    await handleApiFailure(error);
+  } finally {
+    button.disabled = false;
+  }
+});
 elements.logout.addEventListener("click", logout);
 elements.setupLogout.addEventListener("click", logout);
 elements.generateInvite.addEventListener("click", async () => {
