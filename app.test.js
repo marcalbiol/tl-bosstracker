@@ -74,3 +74,29 @@ test("renders untrusted audit and profile values through DOM text APIs", async (
   assert.match(app, /historyList[\s\S]*textContent/);
   assert.doesNotMatch(app, /historyList\.innerHTML/);
 });
+
+test("invalidates async work on auth loss and guards shared, invite, and audit requests", async () => {
+  const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
+  assert.match(app, /function showLogin[\s\S]*clearSharedState\(\)/);
+  assert.match(app, /async function logout[\s\S]*finally[\s\S]*showLogin/);
+  assert.match(app, /sharedStateReady/);
+  assert.match(app, /sharedStateBusy/);
+  assert.match(app, /createRequestGate/);
+  assert.match(app, /generateInvite\.disabled/);
+  assert.match(app, /inviteRequests\.isCurrent/);
+  assert.match(app, /if \(await persist/);
+  assert.match(app, /historyLoading/);
+  assert.match(app, /loadMoreHistory\.disabled/);
+});
+
+test("documents Discord sessions and local-safe operations without legacy PIN guidance", async () => {
+  const readme = await readFile(new URL("./README.md", import.meta.url), "utf8");
+  for (const variable of ["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "SESSION_SECRET", "INITIAL_OWNER_DISCORD_ID", "APP_ORIGIN"]) assert.match(readme, new RegExp(variable));
+  assert.match(readme, /Discord OAuth/i);
+  assert.match(readme, /owner|writer|reader/i);
+  assert.match(readme, /explicit approval/i);
+  assert.match(readme, /sanitized/i);
+  assert.match(readme, /off.*all.*elite-dungeon/is);
+  assert.doesNotMatch(readme, /ACCESS_PIN|four-digit shared PIN|offline queue|anonymous browser actor|POST \/api\/auth|Signed session cookie/i);
+  assert.doesNotMatch(readme, /wrangler d1 migrations apply[^\n]*--remote|npx wrangler deploy\s*```/i);
+});

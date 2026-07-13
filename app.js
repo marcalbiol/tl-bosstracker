@@ -7,6 +7,7 @@ import {
   canRefresh,
   clampNormalMinutes,
   clampZoom,
+  createRequestGate,
   filterAlertRecords,
   formatDuration,
   getAllNotifications,
@@ -76,7 +77,6 @@ let pollTimer;
 let timeTarget;
 let lastSharedSyncAt = 0;
 let lastManualRefreshAt = 0;
-let loadingSharedState = false;
 let alertPreference = migrateAlertPreference(localStorage.getItem(alertPreferenceKey));
 if (localStorage.getItem(alertPreferenceKey) === "on") localStorage.setItem(alertPreferenceKey, "all");
 let alertedSpawns = new Set(Object.keys(readStorage(alertedSpawnKey)));
@@ -89,6 +89,13 @@ let activeCacheKey = null;
 let confirmedState = {};
 let capabilities = getRoleCapabilities(sessionMode);
 let historyCursor = null;
+const sharedStateRequests = createRequestGate();
+const inviteRequests = createRequestGate();
+const historyRequests = createRequestGate();
+let sharedStateReady = sessionMode === "guest";
+let sharedStateBusy = false;
+let inviteBusy = false;
+let historyLoading = false;
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
@@ -106,6 +113,7 @@ const elements = {
   respawnInput: $("#respawnInput"), toast: $("#toast")
 };
 const mutationControls = ["#killElite", "#editEliteTime", "#resetElite", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#restoreSpawnOverlay"];
+const canMutate = () => capabilities.canEdit && (sessionMode === "guest" || (sharedStateReady && !sharedStateBusy));
 
 const normalPayload = ({ id, respawnAt, respawnMinutes }) => ({ id, kind: "normal", respawnAt, respawnMinutes });
 const elitePayload = ({ id, region, respawnAt, lastLocationId }) => ({ id, kind: "elite", region, respawnAt, lastLocationId });
@@ -131,10 +139,23 @@ function cacheConfirmedState() {
 }
 
 function clearSharedState() {
+  sharedStateRequests.invalidate();
+  inviteRequests.invalidate();
+  historyRequests.invalidate();
+  sharedStateReady = false;
+  sharedStateBusy = false;
+  inviteBusy = false;
+  historyLoading = false;
   if (activeCacheKey) localStorage.removeItem(activeCacheKey);
   activeCacheKey = null;
   confirmedState = {};
   applyStoredState({});
+  elements.inviteLink.value = "";
+  elements.inviteLink.textContent = "";
+  elements.copyInvite.hidden = true;
+  elements.generateInvite.disabled = false;
+  elements.loadMoreHistory.disabled = false;
+  historyCursor = null;
 }
 
 function recordLabel(record) {
@@ -197,6 +218,10 @@ function stopTracker() {
 }
 
 function showLogin(message = "") {
+  clearSharedState();
+  currentUser = null;
+  activeSession = null;
+  capabilities = getRoleCapabilities("shared");
   stopTracker();
   elements.sessionSetup.hidden = true;
   elements.authGate.hidden = false;
@@ -246,39 +271,66 @@ function applyRecord(record, value) {
 }
 
 async function persist(record) {
-  if (!capabilities.canEdit) return notify("Your reader role cannot change shared timers.");
-  if (sessionMode === "guest") return persistLocal();
+  if (!canMutate()) {
+    if (!capabilities.canEdit) notify("Your reader role cannot change shared timers.");
+    return false;
+  }
+  if (sessionMode === "guest") {
+    persistLocal();
+    return true;
+  }
   const payload = payloadFor(record);
+  const cacheKey = activeCacheKey;
+  const request = sharedStateRequests.begin();
+  sharedStateBusy = true;
   applyRecord(record, confirmedState[record.id]);
   render();
+  let reload = false;
   try {
     const confirmed = await api("/api/state", { method: "PATCH", body: payload });
+    if (!sharedStateRequests.isCurrent(request) || cacheKey !== activeCacheKey) return false;
     confirmedState[confirmed.id] = confirmed;
     applyRecord(record, confirmed);
     cacheConfirmedState();
-    render();
+    return true;
   } catch (error) {
-    await handleApiFailure(error);
-    if (authorized && activeSession) await loadSharedState();
+    if (sharedStateRequests.isCurrent(request)) {
+      await handleApiFailure(error);
+      reload = authorized && Boolean(activeSession);
+    }
+    return false;
+  } finally {
+    if (sharedStateRequests.isCurrent(request)) {
+      sharedStateBusy = false;
+      render();
+      if (reload) loadSharedState();
+    }
   }
 }
 
 async function loadSharedState() {
-  if (!authorized || loadingSharedState || sessionMode === "guest") return false;
-  loadingSharedState = true;
+  if (!authorized || sharedStateBusy || sessionMode === "guest") return false;
+  const cacheKey = activeCacheKey;
+  const request = sharedStateRequests.begin();
+  sharedStateBusy = true;
+  render();
   try {
     const remote = await api("/api/state", { cache: "no-store" });
+    if (!sharedStateRequests.isCurrent(request) || cacheKey !== activeCacheKey) return false;
     confirmedState = remote;
     applyStoredState(remote);
     cacheConfirmedState();
+    sharedStateReady = true;
     lastSharedSyncAt = Date.now();
-    render();
     return true;
   } catch (error) {
-    await handleApiFailure(error);
+    if (sharedStateRequests.isCurrent(request)) await handleApiFailure(error);
     return false;
   } finally {
-    loadingSharedState = false;
+    if (sharedStateRequests.isCurrent(request)) {
+      sharedStateBusy = false;
+      render();
+    }
   }
 }
 
@@ -348,14 +400,14 @@ function setMapSurface() {
 function renderSpawnOverlay() {
   const overlay = selectedOverlay();
   elements.spawnOverlay.hidden = !spawnOverlayVisible;
-  elements.spawnOverlay.innerHTML = (overlay?.points || []).map(({ x, y }, index) => `<button type="button" class="spawn-point" data-overlay-index="${index}" style="left:${x}%;top:${y}%" aria-label="Remove approximate boss location"${capabilities.canEdit ? "" : " disabled"}>☠</button>`).join("");
+  elements.spawnOverlay.innerHTML = (overlay?.points || []).map(({ x, y }, index) => `<button type="button" class="spawn-point" data-overlay-index="${index}" style="left:${x}%;top:${y}%" aria-label="Remove approximate boss location"${canMutate() ? "" : " disabled"}>☠</button>`).join("");
   elements.spawnOverlay.setAttribute("aria-hidden", String(!overlayEditing));
   elements.mapStage.classList.toggle("is-editing", overlayEditing);
   elements.toggleSpawnOverlay.setAttribute("aria-pressed", String(spawnOverlayVisible));
   elements.toggleSpawnOverlay.setAttribute("aria-label", `${spawnOverlayVisible ? "Hide" : "Show"} approximate boss locations`);
   elements.editSpawnOverlay.setAttribute("aria-pressed", String(overlayEditing));
   elements.editSpawnOverlay.textContent = overlayEditing ? "Done editing" : "Edit locations";
-  elements.restoreSpawnOverlay.hidden = !overlayEditing || !capabilities.canEdit;
+  elements.restoreSpawnOverlay.hidden = !overlayEditing || !canMutate();
 }
 
 function renderMarkers(now) {
@@ -363,7 +415,7 @@ function renderMarkers(now) {
     const elite = selectedElite();
     elements.markers.innerHTML = ZONES.filter(({ region }) => region === regionFilter).map((zone) => {
       const location = zone.id === elite.lastLocationId ? " is-elite-location" : "";
-      return `<button class="boss-marker unknown${location}" style="left:${zone.x}%;top:${zone.y}%" data-id="${zone.id}" aria-label="${zone.name}${location ? ", last Elite location" : ""}"${capabilities.canEdit ? "" : " disabled"}><span></span></button>`;
+      return `<button class="boss-marker unknown${location}" style="left:${zone.x}%;top:${zone.y}%" data-id="${zone.id}" aria-label="${zone.name}${location ? ", last Elite location" : ""}"${canMutate() ? "" : " disabled"}><span></span></button>`;
     }).join("");
     return;
   }
@@ -393,7 +445,7 @@ function renderElite(now) {
   const options = ZONES.filter(({ region }) => region === regionFilter);
   elements.eliteLocation.innerHTML = `<option value="">Choose a boss location</option>` + options.map(({ id, name }) => `<option value="${id}">${name}</option>`).join("");
   elements.eliteLocation.value = elite.lastLocationId ?? "";
-  elements.eliteLocation.disabled = !capabilities.canEdit;
+  elements.eliteLocation.disabled = !canMutate();
   renderMarkers(now);
 }
 
@@ -422,7 +474,7 @@ function renderNormal(now) {
   elements.normalSelectionLabel.textContent = contentMode === "zone" ? "Selected boss" : "Selected dungeon";
   elements.countdown.textContent = statusTime(status);
   if (document.activeElement !== elements.normalMinutes) elements.normalMinutes.value = boss.respawnMinutes;
-  elements.normalMinutes.disabled = boss.contentType === "dungeon" || !capabilities.canEdit;
+  elements.normalMinutes.disabled = boss.contentType === "dungeon" || !canMutate();
   elements.respawnTime.textContent = status.state === "unknown" ? "No kill time recorded" : status.ready ? `Spawned ${formatDuration(status.elapsed)} ago — may already be defeated` : `Estimated at ${formatClock(boss.respawnAt)}`;
   elements.listTitle.textContent = contentMode === "zone" ? "Boss locations" : "Dungeons";
 
@@ -467,9 +519,9 @@ function render(now = Date.now()) {
   renderSpawnAlertScope();
   mutationControls.forEach((selector) => {
     const control = $(selector);
-    if (control && selector !== "#normalMinutes" && selector !== "#eliteLocation") control.disabled = !capabilities.canEdit;
+    if (control && selector !== "#normalMinutes" && selector !== "#eliteLocation") control.disabled = !canMutate();
   });
-  elements.overlayEditor.hidden = trackerMode === "dungeon" || !capabilities.canEdit;
+  elements.overlayEditor.hidden = trackerMode === "dungeon" || !canMutate();
   checkSpawnAlerts(now);
 }
 
@@ -480,6 +532,7 @@ async function showTracker() {
   elements.appRoot.hidden = false;
   elements.authError.textContent = "";
   capabilities = getRoleCapabilities(sessionMode, activeSession?.role);
+  if (sessionMode === "guest") sharedStateReady = true;
   elements.sessionLabel.textContent = sessionMode === "guest" ? "This browser" : activeSession.name;
   elements.sessionRole.textContent = sessionMode === "guest" ? "guest" : activeSession.role;
   elements.userDisplayName.textContent = sessionMode === "guest" ? "Guest" : currentUser.displayName;
@@ -521,6 +574,8 @@ async function refreshMe() {
     activeCacheKey = getSharedCacheKey(currentUser.id, activeSession.id);
     confirmedState = readStorage(activeCacheKey);
     applyStoredState(confirmedState);
+    sharedStateReady = false;
+    sharedStateBusy = false;
     return showTracker();
   } catch (error) {
     if (error?.status === 401) return showLogin();
@@ -544,17 +599,16 @@ async function completeSetup(path, body) {
 }
 
 async function logout() {
+  let message = "";
   try {
     await api("/api/auth", { method: "DELETE" });
   } catch (error) {
-    if (error?.status !== 401) return handleApiFailure(error);
+    if (error?.status !== 401) message = "Signed out locally, but the server logout could not be confirmed.";
+  } finally {
+    localStorage.removeItem(guestModeKey);
+    sessionMode = "shared";
+    showLogin(message);
   }
-  clearSharedState();
-  currentUser = null;
-  activeSession = null;
-  localStorage.removeItem(guestModeKey);
-  sessionMode = "shared";
-  showLogin();
 }
 
 function profileNode(profile) {
@@ -639,9 +693,14 @@ function renderAuditItem(item) {
 }
 
 async function loadHistory(append = false) {
+  if (historyLoading) return;
+  historyLoading = true;
+  elements.loadMoreHistory.disabled = true;
+  const request = historyRequests.begin();
   try {
     const suffix = append && historyCursor ? `&cursor=${encodeURIComponent(historyCursor)}` : "";
     const result = await api(`/api/audit?limit=50${suffix}`, { cache: "no-store" });
+    if (!historyRequests.isCurrent(request)) return;
     const rows = result.items.map(renderAuditItem);
     if (append) elements.historyList.append(...rows);
     else elements.historyList.replaceChildren(...rows);
@@ -652,7 +711,14 @@ async function loadHistory(append = false) {
     }
     historyCursor = result.nextCursor;
     elements.loadMoreHistory.hidden = historyCursor == null;
-  } catch (error) { await handleApiFailure(error); }
+  } catch (error) {
+    if (historyRequests.isCurrent(request)) await handleApiFailure(error);
+  } finally {
+    if (historyRequests.isCurrent(request)) {
+      historyLoading = false;
+      elements.loadMoreHistory.disabled = false;
+    }
+  }
 }
 
 elements.guestLogin.addEventListener("click", async () => {
@@ -684,12 +750,25 @@ elements.claimLegacy.addEventListener("click", () => completeSetup("/api/session
 elements.logout.addEventListener("click", logout);
 elements.setupLogout.addEventListener("click", logout);
 elements.generateInvite.addEventListener("click", async () => {
+  if (inviteBusy) return;
+  inviteBusy = true;
+  elements.generateInvite.disabled = true;
+  const request = inviteRequests.begin();
+  const sessionId = activeSession?.id;
   try {
     const { url } = await api("/api/session/invite", { method: "POST" });
+    if (!inviteRequests.isCurrent(request) || activeSession?.id !== sessionId) return;
     elements.inviteLink.value = url;
     elements.inviteLink.textContent = url;
     elements.copyInvite.hidden = false;
-  } catch (error) { await handleApiFailure(error); }
+  } catch (error) {
+    if (inviteRequests.isCurrent(request)) await handleApiFailure(error);
+  } finally {
+    if (inviteRequests.isCurrent(request)) {
+      inviteBusy = false;
+      elements.generateInvite.disabled = false;
+    }
+  }
 });
 elements.copyInvite.addEventListener("click", async () => {
   try {
@@ -708,6 +787,9 @@ elements.memberList.addEventListener("click", async (event) => {
       await loadMembers();
     } else if (confirm("Kick this member from the session?")) {
       await api(`/api/session/members/${encodeURIComponent(userId)}`, { method: "DELETE" });
+      inviteRequests.invalidate();
+      inviteBusy = false;
+      elements.generateInvite.disabled = false;
       elements.inviteLink.value = "";
       elements.inviteLink.textContent = "";
       elements.copyInvite.hidden = true;
@@ -736,6 +818,8 @@ elements.deleteSession.addEventListener("click", async () => {
   } catch (error) { await handleApiFailure(error); }
 });
 elements.historyToggle.addEventListener("click", () => {
+  historyRequests.invalidate();
+  historyLoading = false;
   historyCursor = null;
   elements.historyPanel.showModal();
   loadHistory();
@@ -781,27 +865,25 @@ function selectNormal(event) {
 
 [elements.bossList, elements.nextBosses, elements.dungeonBoard].forEach((container) => container.addEventListener("click", selectNormal));
 
-elements.markers.addEventListener("click", (event) => {
+elements.markers.addEventListener("click", async (event) => {
   const marker = event.target.closest("[data-id]");
   if (!marker) return;
   const id = Number(marker.dataset.id);
   if (trackerMode === "elite") {
     const elite = selectedElite();
     elite.lastLocationId = id;
-    persist(elite, "set-elite-location");
-    notify(`${ZONES.find((zone) => zone.id === id)?.name}: saved as last Elite location`);
+    if (await persist(elite)) notify(`${ZONES.find((zone) => zone.id === id)?.name}: saved as last Elite location`);
   } else selectedNormalId = id;
   render();
 });
 
-elements.eliteLocation.addEventListener("change", (event) => {
+elements.eliteLocation.addEventListener("change", async (event) => {
   const elite = selectedElite();
   elite.lastLocationId = event.target.value ? Number(event.target.value) : null;
-  persist(elite, "set-elite-location");
-  render();
+  await persist(elite);
 });
 
-$("#killElite").addEventListener("click", () => {
+$("#killElite").addEventListener("click", async () => {
   const elite = selectedElite();
   if (!elite.lastLocationId) {
     notify("Choose the defeated Elite location first.");
@@ -810,42 +892,34 @@ $("#killElite").addEventListener("click", () => {
   }
   if (elite.respawnAt !== null && !confirm(`Restart the ${REGIONS[elite.region].label} Elite timer from now?`)) return;
   elite.respawnAt = getRespawnAt(Date.now(), ELITE_RESPAWN_MINUTES);
-  persist(elite, "start-elite-timer");
-  render();
-  notify(`${REGIONS[elite.region].label} Elite: confirmed 4 hour timer started`);
+  if (await persist(elite)) notify(`${REGIONS[elite.region].label} Elite: confirmed 4 hour timer started`);
 });
 
-$("#killBoss").addEventListener("click", () => {
+$("#killBoss").addEventListener("click", async () => {
   const boss = selectedBoss();
   if (boss.respawnAt !== null && !confirm(`Restart the ${boss.name} estimate from now?`)) return;
   boss.respawnAt = getRespawnAt(Date.now(), boss.respawnMinutes);
-  persist(boss, "start-boss-timer");
-  render();
-  notify(`${boss.name}: ${boss.respawnMinutes} minute estimate started`);
+  if (await persist(boss)) notify(`${boss.name}: ${boss.respawnMinutes} minute estimate started`);
 });
 
 elements.normalMinutes.addEventListener("input", (event) => {
   selectedBoss().respawnMinutes = clampNormalMinutes(event.target.value);
   render();
 });
-elements.normalMinutes.addEventListener("change", () => persist(selectedBoss(), "change-respawn-estimate"));
+elements.normalMinutes.addEventListener("change", async () => { await persist(selectedBoss()); });
 
-$("#resetElite").addEventListener("click", () => {
+$("#resetElite").addEventListener("click", async () => {
   const elite = selectedElite();
   if (!confirm(`Reset only the ${REGIONS[elite.region].label} Elite timer to Unknown?`)) return;
   resetRecord(elite);
-  persist(elite, "reset-elite");
-  render();
-  notify(`${REGIONS[elite.region].label} Elite reset`);
+  if (await persist(elite)) notify(`${REGIONS[elite.region].label} Elite reset`);
 });
 
-$("#resetBoss").addEventListener("click", () => {
+$("#resetBoss").addEventListener("click", async () => {
   const boss = selectedBoss();
   if (!confirm(`Reset only ${boss.name} to Unknown?`)) return;
   resetRecord(boss);
-  persist(boss, "reset-boss");
-  render();
-  notify(`${boss.name} reset`);
+  if (await persist(boss)) notify(`${boss.name} reset`);
 });
 
 $("#resetNormalTimers").addEventListener("click", async () => {
@@ -856,13 +930,22 @@ $("#resetNormalTimers").addEventListener("click", async () => {
     render();
     return notify("All normal timers reset");
   }
+  if (!canMutate()) return;
+  const request = sharedStateRequests.begin();
+  sharedStateBusy = true;
+  render();
   try {
     await api("/api/state/reset-normal", { method: "POST" });
-    await loadSharedState();
-    notify("All normal timers reset");
+    if (!sharedStateRequests.isCurrent(request)) return;
+    sharedStateBusy = false;
+    if (await loadSharedState()) notify("All normal timers reset");
   } catch (error) {
-    await handleApiFailure(error);
-    if (authorized && activeSession) await loadSharedState();
+    if (sharedStateRequests.isCurrent(request)) await handleApiFailure(error);
+  } finally {
+    if (sharedStateRequests.isCurrent(request)) {
+      sharedStateBusy = false;
+      render();
+    }
   }
 });
 
@@ -884,16 +967,16 @@ function openTimeDialog(type) {
 
 $("#editEliteTime").addEventListener("click", () => openTimeDialog("elite"));
 $("#editTime").addEventListener("click", () => openTimeDialog("normal"));
-$("#saveTime").addEventListener("click", (event) => {
+$("#saveTime").addEventListener("click", async (event) => {
   if (!elements.respawnInput.value || !timeTarget) return;
   event.preventDefault();
   const record = timeTarget.type === "elite" ? eliteTerritories.find(({ id }) => id === timeTarget.id) : normalBosses.find(({ id }) => id === timeTarget.id);
   const minutes = timeTarget.type === "elite" ? ELITE_RESPAWN_MINUTES : record.respawnMinutes;
   record.respawnAt = getRespawnAt(new Date(elements.respawnInput.value).getTime(), minutes);
-  persist(record, "set-manual-kill-time");
-  elements.timeDialog.close();
-  render();
-  notify("Kill time saved");
+  if (await persist(record)) {
+    elements.timeDialog.close();
+    notify("Kill time saved");
+  }
 });
 
 elements.notificationToggle.addEventListener("click", () => {
@@ -984,29 +1067,26 @@ elements.editSpawnOverlay.addEventListener("click", () => {
   }
   renderSpawnOverlay();
 });
-elements.restoreSpawnOverlay.addEventListener("click", () => {
+elements.restoreSpawnOverlay.addEventListener("click", async () => {
   const overlay = selectedOverlay();
   overlay.points = (SPAWN_OVERLAYS[regionFilter] || []).map(({ x, y }) => ({ x, y }));
-  persist(overlay, "restore-spawn-locations");
-  renderSpawnOverlay();
-  notify(`${REGIONS[regionFilter].label} locations restored`);
+  if (await persist(overlay, "restore-spawn-locations")) notify(`${REGIONS[regionFilter].label} locations restored`);
 });
-elements.mapStage.addEventListener("click", (event) => {
-  if (!overlayEditing || !capabilities.canEdit) return;
+elements.mapStage.addEventListener("click", async (event) => {
+  if (!overlayEditing || !canMutate()) return;
   const overlay = selectedOverlay();
   const point = event.target.closest(".spawn-point");
   if (point) {
     overlay.points.splice(Number(point.dataset.overlayIndex), 1);
-    persist(overlay, "remove-spawn-location");
+    await persist(overlay, "remove-spawn-location");
   } else {
     if (overlay.points.length >= 200) return notify("Location limit reached");
     const rect = elements.mapStage.getBoundingClientRect();
     const x = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100));
     const y = Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100));
     overlay.points.push({ x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 });
-    persist(overlay, "add-spawn-location");
+    await persist(overlay, "add-spawn-location");
   }
-  renderSpawnOverlay();
 });
 elements.mapViewport.addEventListener("wheel", (event) => { event.preventDefault(); zoom(event.deltaY < 0 ? .15 : -.15); }, { passive: false });
 

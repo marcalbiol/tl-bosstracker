@@ -10,6 +10,15 @@ export const DEFAULT_ELITE_MINUTES = ELITE_RESPAWN_MINUTES;
 export const clampZoom = (scale) => Math.min(2.5, Math.max(0.75, scale));
 export const canRefresh = (lastRefreshAt, now = Date.now()) => now - lastRefreshAt >= MANUAL_REFRESH_COOLDOWN_MS;
 
+export function createRequestGate() {
+  let generation = 0;
+  return {
+    begin: () => ++generation,
+    isCurrent: (request) => request === generation,
+    invalidate: () => { generation += 1; }
+  };
+}
+
 export const getRoleCapabilities = (mode, role) => ({
   canEdit: mode === "guest" || role === "owner" || role === "writer",
   isOwner: mode === "shared" && role === "owner",
