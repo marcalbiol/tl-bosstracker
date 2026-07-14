@@ -1,12 +1,12 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "tl-boss-tracker",
+  "name": "tnl-bosstracker",
   "main": "./cloudflare/worker.js",
   "compatibility_date": "2026-07-11",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "vars": {
-    "APP_ORIGIN": "https://tl-boss-tracker.mvrk-dev.workers.dev"
+    "APP_ORIGIN": "https://tnl-bosstracker.mvrk-dev.workers.dev"
   },
   "triggers": {
     "crons": ["0 0 * * *"]
@@ -14,7 +14,7 @@
   "assets": {
     "directory": ".",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": true
   },
   "d1_databases": [
     {

@@ -3,7 +3,7 @@
 TL Boss Tracker is a shared respawn tracker for *Throne and Liberty*. It covers Elite territories, normal open-world bosses, and dungeon bosses in a map-driven interface.
 
 <p align="center">
-  <a href="https://tl-boss-tracker.mvrk-dev.workers.dev/"><strong>Open the live tracker</strong></a>
+  <a href="https://tnl-bosstracker.mvrk-dev.workers.dev/"><strong>Open the live tracker</strong></a>
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@ Every timer begins as Unknown. A kill can be recorded immediately or with a manu
 
 - Discord OAuth sign-in and isolated boss-tracking sessions.
 - Owner, writer, and reader roles enforced by the Worker.
-- Reusable session invite links until the owner rotates them; removing a member invalidates the current invite.
+- Session invite links expire after 24 hours; rotating an invite or removing a member invalidates the current link immediately.
 - Private guest mode stored only in the current browser.
 - Confirmed shared writes to D1. The browser cache is read-only startup paint, never an offline write queue.
 - Session activity history with actor profiles and sanitized timer summaries. Network and abuse-investigation metadata is not returned by the audit API.
@@ -50,6 +50,12 @@ flowchart LR
 Cloudflare Worker and D1 are the only application backend. `netlify.toml` and `netlify-redirect/` exist only to redirect the legacy Netlify site. The frontend is plain HTML, CSS, and JavaScript.
 
 The shared cache is keyed by Discord user and boss session. It may paint the last confirmed state while the first request is loading, but editing stays disabled until D1 confirms current state. Failed writes are reverted and are not retried automatically.
+
+## Map assets
+
+Replacement regional maps belong in `assets/regions/`. Prefer the same geographic framing and aspect ratio. When a supplied crop changes, calibrate its reversible transform in `zones.js` so stored percentage coordinates, boss IDs, timers, sessions, and D1 records do not change.
+
+A future world map requires one definitive global image plus a normalized `{ x, y, width, height }` rectangle for each region. Existing local percentage coordinates can then be converted into world coordinates inside the matching rectangle, and the region controls can focus the camera on those bounds. Do not enable that mode until the final image has been visually calibrated.
 
 ## Project structure
 

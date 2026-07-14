@@ -15,12 +15,14 @@ import {
 
 const DISCORD_API = "https://discord.com/api/v10";
 const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
+const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 const EXPECTED_UNIQUE_CONFLICT = /UNIQUE constraint failed:\s*(?:session_members\.user_id|boss_sessions\.owner_user_id)(?::|$)/i;
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, details = {}) {
     super(message);
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -28,6 +30,20 @@ const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(b
   status,
   headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers }
 });
+const securityHeaders = {
+  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cdn.discordapp.com data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains"
+};
+
+function withSecurityHeaders(response) {
+  const secured = new Response(response.body, response);
+  Object.entries(securityHeaders).forEach(([name, value]) => secured.headers.set(name, value));
+  return secured;
+}
 
 const cookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 const clearCookie = (name) => cookie(name, "", 0);
@@ -77,7 +93,8 @@ async function authContext(request, env) {
   if (!token) return null;
   return env.DB.prepare(`
     SELECT u.id AS user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias,
-      b.id AS session_id, b.name AS session_name, b.owner_user_id, b.last_write_at, m.can_write
+      b.id AS session_id, b.name AS session_name, b.owner_user_id, b.last_write_at,
+      b.invite_expires_at, b.invite_generation, m.can_write
     FROM auth_sessions a
     JOIN discord_users u ON u.id = a.user_id
     LEFT JOIN session_members m ON m.user_id = u.id
@@ -205,7 +222,8 @@ function sessionBody(context) {
     role: owner ? "owner" : context.can_write === 1 ? "writer" : "reader",
     canWrite: owner || context.can_write === 1,
     isOwner: owner,
-    lastWriteAt: context.last_write_at
+    lastWriteAt: context.last_write_at,
+    ...(owner ? { inviteExpiresAt: context.invite_expires_at, inviteGeneration: context.invite_generation } : {})
   };
 }
 
@@ -326,36 +344,90 @@ async function createInvite(request, env) {
   requireOwner(context);
   const raw = randomToken(16);
   const now = Date.now();
+  const expiresAt = now + INVITE_TTL_MS;
   const inviteHash = hashToken(raw);
   const results = await env.DB.batch([
-    env.DB.prepare("UPDATE boss_sessions SET invite_hash = ?1, last_write_at = ?2 WHERE id = ?3 AND owner_user_id = ?4")
-      .bind(inviteHash, now, context.session_id, context.user_id),
+    env.DB.prepare(`UPDATE boss_sessions
+      SET invite_hash = ?1, invite_expires_at = ?2, invite_generation = invite_generation + 1, last_write_at = ?3
+      WHERE id = ?4 AND owner_user_id = ?5 RETURNING invite_generation`)
+      .bind(inviteHash, expiresAt, now, context.session_id, context.user_id),
     env.DB.prepare(`
       INSERT INTO session_audit_log
         (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
       SELECT ?1, ?2, NULL, 'invite_created', NULL, NULL, NULL, ?3, ?4, ?5, ?6, ?7, ?8
-      WHERE EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?1 AND owner_user_id = ?2 AND invite_hash = ?9)
-    `).bind(context.session_id, context.user_id, now, ...Object.values(operationMetadata(request, env)), inviteHash)
+      WHERE EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?1 AND owner_user_id = ?2 AND invite_hash = ?9 AND invite_expires_at = ?10)
+    `).bind(context.session_id, context.user_id, now, ...Object.values(operationMetadata(request, env)), inviteHash, expiresAt)
   ]);
   if (changeCount(results[0]) === 0) throw new HttpError(403, "Forbidden");
+  const generation = batchRow(results[0])?.invite_generation;
+  if (!Number.isInteger(generation)) throw new Error("Invite generation mismatch");
   const url = new URL(env.APP_ORIGIN);
   url.searchParams.set("join", raw);
-  return json({ url: url.toString() });
+  return json({ url: url.toString(), expiresAt, generation });
 }
 
 async function joinSession(request, env) {
   const context = requireAuth(await authContext(request, env));
   requireOrigin(request);
-  if (context.session_id) throw new HttpError(409, "Already in a session");
   const body = await readJson(request);
   if (typeof body.code !== "string" || !body.code || body.code.length > 256) throw new HttpError(400, "Invalid invite code");
+  if (body.replaceCurrent !== undefined && typeof body.replaceCurrent !== "boolean") throw new HttpError(400, "Invalid request");
   const inviteHash = hashToken(body.code);
   const now = Date.now();
+  const target = await env.DB.prepare(`SELECT id, name FROM boss_sessions
+    WHERE invite_hash = ?1 AND invite_expires_at > ?2`).bind(inviteHash, now).first();
+  if (!target) throw new HttpError(404, "Invite not found");
+  if (context.session_id === target.id) return json(sessionBody(context));
+  if (context.session_id && isOwner(context)) throw new HttpError(409, "Leave or delete your owned session first", {
+    code: "OWNED_SESSION_BLOCKS_SWITCH",
+    currentSession: { id: context.session_id, name: context.session_name },
+    targetSession: target
+  });
+  if (context.session_id && !body.replaceCurrent) throw new HttpError(409, "Session switch confirmation required", {
+    code: "SESSION_SWITCH_REQUIRED",
+    currentSession: { id: context.session_id, name: context.session_name },
+    targetSession: target
+  });
   const meta = operationMetadata(request, env);
+  if (context.session_id) {
+    const sourceId = context.session_id;
+    const results = await env.DB.batch([
+      env.DB.prepare(`
+        UPDATE session_members SET
+          session_id = (SELECT id FROM boss_sessions WHERE invite_hash = ?1 AND invite_expires_at > ?2),
+          can_write = 0, joined_at = ?2
+        WHERE user_id = ?3 AND session_id = ?4
+          AND EXISTS (SELECT 1 FROM boss_sessions WHERE invite_hash = ?1 AND invite_expires_at > ?2)
+          AND EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?4 AND owner_user_id != ?3)
+        RETURNING session_id
+      `).bind(inviteHash, now, context.user_id, sourceId),
+      env.DB.prepare(`
+        INSERT INTO session_audit_log
+          (session_id, actor_user_id, action, record_id, created_at, ip_hash, country, colo, user_agent, ray_id)
+        SELECT ?1, ?2, 'member_left', ?2, ?3, ?4, ?5, ?6, ?7, ?8
+        WHERE EXISTS (SELECT 1 FROM session_members m JOIN boss_sessions b ON b.id=m.session_id
+          WHERE m.user_id=?2 AND b.invite_hash=?9 AND b.invite_expires_at>?3)
+      `).bind(sourceId, context.user_id, now, meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId, inviteHash),
+      env.DB.prepare(`
+        INSERT INTO session_audit_log
+          (session_id, actor_user_id, action, record_id, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
+        SELECT b.id, ?1, 'member_joined', ?1, json_object('canWrite', false), ?2, ?3, ?4, ?5, ?6, ?7
+        FROM boss_sessions b JOIN session_members m ON m.session_id=b.id AND m.user_id=?1
+        WHERE b.invite_hash=?8 AND b.invite_expires_at>?2
+      `).bind(context.user_id, now, meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId, inviteHash),
+      env.DB.prepare("UPDATE boss_sessions SET last_write_at=?1 WHERE id IN (?2, ?3)").bind(now, sourceId, target.id),
+      env.DB.prepare(`SELECT b.id, b.name FROM boss_sessions b JOIN session_members m ON m.session_id=b.id
+        WHERE m.user_id=?1 AND b.invite_hash=?2 AND b.invite_expires_at>?3`).bind(context.user_id, inviteHash, now)
+    ]);
+    if (changeCount(results[0]) === 0) throw new HttpError(404, "Invite not found");
+    const joined = batchRow(results[4]);
+    if (!joined) throw new Error("Atomic switch guard mismatch");
+    return json({ id: joined.id, name: joined.name, role: "reader", canWrite: false, isOwner: false, lastWriteAt: now });
+  }
   const results = await env.DB.batch([
     env.DB.prepare(`
       INSERT INTO session_members (user_id, session_id, can_write, joined_at)
-      SELECT ?1, id, 0, ?2 FROM boss_sessions WHERE invite_hash = ?3
+      SELECT ?1, id, 0, ?2 FROM boss_sessions WHERE invite_hash = ?3 AND invite_expires_at > ?2
       RETURNING session_id
     `).bind(context.user_id, now, inviteHash),
     env.DB.prepare(`
@@ -363,19 +435,19 @@ async function joinSession(request, env) {
         (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
       SELECT b.id, ?1, NULL, 'member_joined', ?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8
       FROM boss_sessions b JOIN session_members m ON m.session_id = b.id AND m.user_id = ?1
-      WHERE b.invite_hash = ?9
+      WHERE b.invite_hash = ?9 AND b.invite_expires_at > ?3
     `).bind(context.user_id, JSON.stringify({ canWrite: false }), now,
       meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId, inviteHash),
     env.DB.prepare(`
       UPDATE boss_sessions SET last_write_at = ?2
-      WHERE invite_hash = ?3 AND EXISTS (
+      WHERE invite_hash = ?3 AND invite_expires_at > ?2 AND EXISTS (
         SELECT 1 FROM session_members WHERE user_id = ?1 AND session_id = boss_sessions.id
       )
     `).bind(context.user_id, now, inviteHash),
     env.DB.prepare(`
       SELECT b.id, b.name FROM boss_sessions b JOIN session_members m ON m.session_id = b.id
-      WHERE m.user_id = ?1 AND b.invite_hash = ?2
-    `).bind(context.user_id, inviteHash)
+      WHERE m.user_id = ?1 AND b.invite_hash = ?2 AND b.invite_expires_at > ?3
+    `).bind(context.user_id, inviteHash, now)
   ]);
   if (changeCount(results[0]) === 0) throw new HttpError(404, "Invite not found");
   const joined = batchRow(results[3]);
@@ -449,7 +521,8 @@ async function removeMember(request, env, userId) {
     `).bind(context.session_id, context.user_id, userId, now,
       meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId),
     env.DB.prepare(`
-      UPDATE boss_sessions SET invite_hash = NULL, last_write_at = ?1
+      UPDATE boss_sessions SET invite_hash = NULL, invite_expires_at = NULL,
+        invite_generation = invite_generation + 1, last_write_at = ?1
       WHERE id = ?2 AND owner_user_id = ?3
         AND EXISTS (SELECT 1 FROM session_members WHERE session_id = ?2 AND user_id = ?4)
     `).bind(now, context.session_id, context.user_id, userId),
@@ -627,20 +700,21 @@ async function route(request, env) {
 export default {
   async fetch(request, env) {
     try {
-      return await route(request, env);
+      return withSecurityHeaders(await route(request, env));
     } catch (error) {
-      if (error instanceof HttpError) return json({ error: error.message }, error.status);
-      if (EXPECTED_UNIQUE_CONFLICT.test(error instanceof Error ? error.message : "")) return json({ error: "Conflict" }, 409);
+      if (error instanceof HttpError) return withSecurityHeaders(json({ error: error.message, ...error.details }, error.status));
+      if (EXPECTED_UNIQUE_CONFLICT.test(error instanceof Error ? error.message : "")) return withSecurityHeaders(json({ error: "Conflict" }, 409));
       const path = new URL(request.url).pathname;
       console.error(JSON.stringify({ event: "worker_error", method: request.method, path, errorType: error?.name || typeof error }));
-      return json({ error: "Internal server error" }, 500);
+      return withSecurityHeaders(json({ error: "Internal server error" }, 500));
     }
   },
 
   async scheduled(controller, env) {
     await env.DB.batch([
       env.DB.prepare("DELETE FROM boss_sessions WHERE last_write_at < ?1").bind(controller.scheduledTime - FIVE_DAYS_MS),
-      env.DB.prepare("DELETE FROM auth_sessions WHERE expires_at <= ?1").bind(controller.scheduledTime)
+      env.DB.prepare("DELETE FROM auth_sessions WHERE expires_at <= ?1").bind(controller.scheduledTime),
+      env.DB.prepare("UPDATE boss_sessions SET invite_hash=NULL, invite_expires_at=NULL WHERE invite_expires_at <= ?1").bind(controller.scheduledTime)
     ]);
   }
 };

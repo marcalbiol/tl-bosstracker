@@ -7,7 +7,7 @@ import worker from "./cloudflare/worker.js";
 import { SESSION_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
 
 const origin = "https://tracker.example";
-const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql"];
+const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql"];
 
 async function harness(t) {
   const mf = new Miniflare({
@@ -58,10 +58,10 @@ async function user(db, id, token = `token-${id}`) {
   return token;
 }
 
-async function session(db, { id = "s1", owner = "100", invite = null, lastWrite = 1_000 } = {}) {
+async function session(db, { id = "s1", owner = "100", invite = null, inviteExpires = Date.now() + 60_000, lastWrite = 1_000 } = {}) {
   await db.batch([
-    db.prepare("INSERT INTO boss_sessions (id, name, owner_user_id, invite_hash, created_at, last_write_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)")
-      .bind(id, id, owner, invite && hashToken(invite), lastWrite),
+    db.prepare("INSERT INTO boss_sessions (id, name, owner_user_id, invite_hash, created_at, last_write_at, invite_expires_at) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)")
+      .bind(id, id, owner, invite && hashToken(invite), lastWrite, invite ? inviteExpires : null),
     db.prepare("INSERT INTO session_members (user_id, session_id, can_write, joined_at) VALUES (?1, ?2, 1, 1)").bind(owner, id)
   ]);
 }
@@ -100,6 +100,46 @@ test("real D1 enforces one membership, cascades, and rolls back a failed batch",
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_members WHERE session_id='s1'"), 0);
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM discord_users"), 2);
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM auth_sessions"), 2);
+});
+
+test("invites expire after 24 hours and rotation invalidates the previous code", async (t) => {
+  const db = await harness(t);
+  const ownerToken = await user(db, "100");
+  const memberToken = await user(db, "200");
+  await session(db);
+
+  let response = await worker.fetch(apiRequest("/api/session/invite", ownerToken, { method: "POST" }), env(db));
+  const first = await response.json();
+  assert.equal(first.generation, 1);
+  assert.ok(first.expiresAt > Date.now() + 23 * 60 * 60 * 1000);
+  response = await worker.fetch(apiRequest("/api/session/invite", ownerToken, { method: "POST" }), env(db));
+  const second = await response.json();
+  assert.equal(second.generation, 2);
+  assert.equal((await worker.fetch(apiRequest("/api/session/join", memberToken, { method: "POST", body: { code: new URL(first.url).searchParams.get("join") } }), env(db))).status, 404);
+  assert.equal((await worker.fetch(apiRequest("/api/session/join", memberToken, { method: "POST", body: { code: new URL(second.url).searchParams.get("join") } }), env(db))).status, 200);
+});
+
+test("members switch sessions atomically while owners are never deleted by an invite", async (t) => {
+  const db = await harness(t);
+  const ownerToken = await user(db, "100");
+  const memberToken = await user(db, "200");
+  await user(db, "300");
+  await session(db);
+  await db.prepare("INSERT INTO session_members (user_id,session_id,can_write,joined_at) VALUES ('200','s1',0,1)").run();
+  await session(db, { id: "s2", owner: "300", invite: "target" });
+
+  let response = await worker.fetch(apiRequest("/api/session/join", memberToken, { method: "POST", body: { code: "target" } }), env(db));
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, "SESSION_SWITCH_REQUIRED");
+  response = await worker.fetch(apiRequest("/api/session/join", memberToken, { method: "POST", body: { code: "target", replaceCurrent: true } }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_members WHERE user_id='200' AND session_id='s2'"), 1);
+  assert.equal((await worker.fetch(apiRequest("/api/session/join", memberToken, { method: "POST", body: { code: "target" } }), env(db))).status, 200);
+
+  response = await worker.fetch(apiRequest("/api/session/join", ownerToken, { method: "POST", body: { code: "target", replaceCurrent: true } }), env(db));
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, "OWNED_SESSION_BLOCKS_SWITCH");
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM boss_sessions WHERE id='s1'"), 1);
 });
 
 test("a stale writer cannot mutate or audit after demotion", async (t) => {

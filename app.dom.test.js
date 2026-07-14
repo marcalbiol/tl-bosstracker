@@ -2,6 +2,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { parseHTML } from "linkedom";
+import { DUNGEONS } from "./zones.js";
 
 const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
 const globalKeys = ["window", "document", "location", "history", "localStorage", "navigator", "fetch", "confirm", "setInterval", "clearInterval", "setTimeout", "clearTimeout"];
@@ -83,7 +84,218 @@ test("boots through an awaitable hook and keeps guest mutations local", async ()
   assert.ok(JSON.parse(app.storage.getItem("tl-boss-tracker-guest-v1"))[1].respawnAt > Date.now());
 });
 
-test("runs create and query-prefilled join setup without legacy claim", async () => {
+test("searches every region, focuses the matching marker, and never writes state", async () => {
+  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+  app.document.querySelector("#guestLogin").click();
+  await tick();
+
+  const requestCount = app.requests.length;
+  const search = app.document.querySelector("#locationSearch");
+  search.value = "Moonlight Desert";
+  const enter = new app.window.Event("keydown", { bubbles: true, cancelable: true });
+  Object.defineProperty(enter, "key", { value: "Enter" });
+  search.dispatchEvent(enter);
+
+  assert.equal(app.requests.length, requestCount);
+  assert.equal(app.document.querySelector('.region-button[data-region="stonegard"]').classList.contains("is-active"), true);
+  assert.equal(app.document.querySelector('#bossList [data-id="16"]').classList.contains("is-selected"), true);
+  assert.match(app.document.querySelector('#markers [data-id="16"]').getAttribute("style"), /left:37\.7.*top:50\.3/);
+  assert.match(app.document.querySelector("#mapStage").style.transform, /scale\(1\.75\)/);
+  assert.match(app.document.querySelector('#markers [data-id="16"]').dataset.tooltip, /Moonlight Desert.*Unknown/);
+});
+
+test("reports unmatched searches and recovers from a failed map image", async () => {
+  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+  app.document.querySelector("#guestLogin").click();
+  await tick();
+
+  const search = app.document.querySelector("#locationSearch");
+  search.value = "Missing place";
+  search.dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  assert.equal(app.document.querySelector("#mapMessage").textContent, "Location not found.");
+
+  app.document.querySelector("#mapImage").dispatchEvent(new app.window.Event("error"));
+  assert.equal(app.document.querySelector("#mapError").hidden, false);
+  app.document.querySelector("#mapImage").dispatchEvent(new app.window.Event("load"));
+  assert.equal(app.document.querySelector("#mapError").hidden, true);
+});
+
+test("clearing the zone search resets the input and map view", async () => {
+  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+  app.document.querySelector("#guestLogin").click();
+  await tick();
+
+  const search = app.document.querySelector("#locationSearch");
+  search.value = "Moonlight Desert";
+  const enter = new app.window.Event("keydown", { bubbles: true, cancelable: true });
+  Object.defineProperty(enter, "key", { value: "Enter" });
+  search.dispatchEvent(enter);
+  assert.match(app.document.querySelector("#mapStage").style.transform, /scale\(1\.75\)/);
+
+  search.value = "";
+  search.dispatchEvent(new app.window.Event("search", { bubbles: true }));
+
+  assert.equal(search.value, "");
+  assert.equal(app.document.querySelector("#mapMessage").textContent, "");
+  assert.match(app.document.querySelector("#mapStage").style.transform, /scale\(1\)/);
+});
+
+test("does not render legacy overlay points outside the replacement map crop", async () => {
+  const storage = memoryStorage({
+    "tl-boss-tracker-session-mode": "guest",
+    "tl-boss-tracker-guest-v1": JSON.stringify({
+      "overlay:stonegard": { id: "overlay:stonegard", kind: "overlay", region: "stonegard", points: [{ x: 0.4, y: 21.6 }, { x: 48.9, y: 13.5 }] }
+    })
+  });
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+  app.document.querySelector('[data-tracker="normal"]').click();
+  app.document.querySelector('.region-button[data-region="stonegard"]').click();
+
+  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, 1);
+  assert.match(app.document.querySelector("#spawnOverlay .spawn-point").getAttribute("style"), /left:44\.5.*top:15\.6/);
+});
+
+test("shows 75 minutes instead of the old 120 minute default for unknown bosses", async () => {
+  const storage = memoryStorage({
+    "tl-boss-tracker-session-mode": "guest",
+    "tl-boss-tracker-guest-v1": JSON.stringify({ 1: { id: 1, kind: "normal", respawnAt: null, respawnMinutes: 120 } })
+  });
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#authGate").hidden, true);
+  app.document.querySelector('[data-tracker="normal"]').click();
+  assert.equal(app.document.querySelector("#normalMinutes").value, "75");
+});
+
+test("shows dungeon location photos only when configured and handles image failures", async () => {
+  DUNGEONS[0].locationImage = "./assets/dungeons/syleus.png";
+  try {
+    const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
+    await app.module.appReady;
+    app.document.querySelector("#guestLogin").click();
+    await tick();
+    app.document.querySelector('[data-tracker="dungeon"]').click();
+
+    assert.equal(app.document.querySelectorAll(".dungeon-photo").length, 1);
+    assert.equal(app.document.querySelectorAll(".dungeon-card:not(:has(.dungeon-photo))").length, DUNGEONS.length - 1);
+    app.document.querySelector(".dungeon-photo").click();
+    assert.equal(app.document.querySelector("#dungeonLocationDialog").open, true);
+    assert.equal(app.document.querySelector("#dungeonLocationTitle").textContent, "Syleus location");
+    app.document.querySelector("#dungeonLocationImage").dispatchEvent(new app.window.Event("error"));
+    assert.equal(app.document.querySelector("#dungeonLocationError").hidden, false);
+  } finally {
+    delete DUNGEONS[0].locationImage;
+  }
+});
+
+test("shows inline onboarding and opens the five-step Help guide only from the navbar", async () => {
+  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+
+  assert.match(app.document.querySelector("#authHowTo").textContent, /Discord.*Guest.*shared session/s);
+  assert.match(app.document.querySelector("#setupHowTo").textContent, /Create.*Join.*roles/s);
+  assert.equal(Boolean(app.document.querySelector("#helpDialog").open), false);
+
+  app.document.querySelector("#guestLogin").click();
+  await tick();
+  app.document.querySelector("#helpToggle").click();
+  assert.equal(app.document.querySelector("#helpDialog").open, true);
+  assert.equal(app.document.querySelector("#helpStepTitle").textContent, "Choose how to enter");
+  assert.equal(app.document.querySelectorAll("#helpDialog [data-help-step]").length, 5);
+
+  app.document.querySelector("#helpNext").click();
+  assert.equal(app.document.querySelector("#helpStepTitle").textContent, "Share a session");
+  app.document.querySelector("#helpClose").click();
+  assert.equal(app.document.querySelector("#helpDialog").open, false);
+
+  app.document.querySelector("#helpToggle").click();
+  assert.equal(app.document.querySelector("#helpStepTitle").textContent, "Choose how to enter");
+});
+
+test("shows an invite confirmation dialog before joining from a query link", async () => {
+  const respond = async (path, options = {}) => {
+    if (path === "/api/me") return json({ user: profile("new-user"), session: null });
+    if (path === "/api/session/join") return json({});
+    throw new Error(`Unexpected request: ${options.method || "GET"} ${path}`);
+  };
+  const app = await mount({ url: "http://localhost:8787/?join=invite-code", respond });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#sessionSetup").hidden, false);
+  assert.equal(app.document.querySelector("#inviteDialog").open, true);
+  assert.equal(app.document.querySelector("#joinCode").value, "invite-code");
+
+  app.document.querySelector("#cancelInviteJoin").click();
+  assert.equal(app.document.querySelector("#inviteDialog").open, false);
+  assert.equal(app.document.querySelector("#joinCode").value, "");
+  assert.equal(app.window.location.search, "");
+});
+
+test("invite links interrupt guest auto-entry and ask before joining", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
+  const app = await mount({ url: "http://localhost:8787/?join=invite-code", storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#authGate").hidden, false);
+  assert.equal(app.document.querySelector("#appRoot").hidden, true);
+  assert.equal(app.document.querySelector("#inviteDialog").open, true);
+
+  app.document.querySelector("#cancelInviteJoin").click();
+  await tick();
+  assert.equal(app.document.querySelector("#inviteDialog").open, false);
+  assert.equal(app.document.querySelector("#appRoot").hidden, false);
+});
+
+test("an authenticated OAuth return resolves an invite before restoring guest mode", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
+  let joined = false;
+  const app = await mount({ url: "http://localhost:8787/?join=target-code", storage, respond: async (path, options = {}) => {
+    if (path === "/api/me") return json(joined ? active("reader", "guest-user", "target-session") : { user: profile("guest-user"), session: null });
+    if (path === "/api/session/join") { joined = true; return json({}); }
+    throw new Error(`Unexpected OAuth invite request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  assert.ok(app.requests.some(({ path }) => path === "/api/me"));
+  assert.equal(app.document.querySelector("#inviteDialog").open, true);
+  app.document.querySelector("#confirmInviteJoin").click();
+  await settle();
+  assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/session/join").options.body).code, "target-code");
+  assert.equal(app.document.querySelector("#sessionLabel").textContent, "Indomitable");
+  assert.equal(storage.getItem("tl-boss-tracker-session-mode"), null);
+});
+
+test("an invite confirms replacing a non-owned current session", async () => {
+  let switched = false;
+  const app = await mount({ url: "http://localhost:8787/?join=target-code", respond: async (path, options = {}) => {
+    if (path === "/api/me") return json(active("reader", "member", switched ? "target" : "current"));
+    if (path === "/api/state") return json({});
+    if (path === "/api/session/join") {
+      const body = JSON.parse(options.body);
+      if (!body.replaceCurrent) return json({ error: "Session switch confirmation required", code: "SESSION_SWITCH_REQUIRED", currentSession: { id: "current", name: "Current" }, targetSession: { id: "target", name: "Target" } }, 409);
+      switched = true;
+      return json({});
+    }
+    throw new Error(`Unexpected switch request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#inviteDialog").open, true);
+  app.document.querySelector("#confirmInviteJoin").click();
+  await settle();
+  assert.match(app.document.querySelector("#inviteDialog").textContent, /Current.*Target/s);
+  app.document.querySelector("#confirmInviteJoin").click();
+  await settle();
+  assert.equal(JSON.parse(app.requests.filter(({ path }) => path === "/api/session/join").at(-1).options.body).replaceCurrent, true);
+  assert.equal(app.document.querySelector("#sessionLabel").textContent, "Indomitable");
+});
+
+test("runs create and accepts query-prefilled join setup without legacy claim", async () => {
   const respond = async (path, options = {}) => {
     if (path === "/api/me") return json({ user: profile("new-user"), session: null });
     if (path === "/api/sessions" || path === "/api/session/join") return json({});
@@ -94,8 +306,12 @@ test("runs create and query-prefilled join setup without legacy claim", async ()
 
   assert.equal(app.document.querySelector("#sessionSetup").hidden, false);
   assert.equal(app.document.querySelector("#joinCode").value, "invite-code");
+  assert.equal(app.document.querySelector("#inviteDialog").open, true);
   assert.equal(app.document.querySelector("#claimLegacy"), null);
   assert.match(app.document.querySelector("#discordLogin").getAttribute("href"), /returnTo=/);
+
+  app.document.querySelector("#confirmInviteJoin").click();
+  await settle();
 
   app.document.querySelector("#createSession").click();
   await settle();
@@ -103,7 +319,7 @@ test("runs create and query-prefilled join setup without legacy claim", async ()
   app.document.querySelector("#joinForm").dispatchEvent(new app.window.Event("submit", { bubbles: true, cancelable: true }));
   await settle();
   assert.ok(app.requests.some(({ path }) => path === "/api/sessions"));
-  assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/session/join").options.body).code, "typed-code");
+  assert.equal(JSON.parse(app.requests.filter(({ path }) => path === "/api/session/join").at(-1).options.body).code, "typed-code");
 });
 
 test("lets a signed-in user edit their in-game alias", async () => {
@@ -177,6 +393,31 @@ test("enforces reader, writer, and owner controls and runs owner member actions"
   assert.ok(owner.requests.some(({ path, options }) => path.endsWith("/member") && options.method === "DELETE"));
   assert.equal(owner.document.querySelector("#inviteLink").value, "");
   assert.equal(owner.document.querySelector("#copyInvite").hidden, true);
+});
+
+test("restores a still-current owner invite after reloading", async () => {
+  const storage = memoryStorage();
+  const expiresAt = Date.now() + 60_000;
+  const ownerState = { user: profile("owner"), session: { id: "shared", name: "Shared", role: "owner", inviteExpiresAt: expiresAt, inviteGeneration: 4 } };
+  const first = await mount({ storage, respond: async (path, options = {}) => {
+    if (path === "/api/me") return json(ownerState);
+    if (path === "/api/state") return json({});
+    if (path === "/api/session/members") return json({ members: [] });
+    if (path === "/api/session/invite") return json({ url: "https://example.test/?join=persisted", expiresAt, generation: 4 });
+    throw new Error(`Unexpected persisted invite request: ${options.method || "GET"} ${path}`);
+  } });
+  await first.module.appReady;
+  first.document.querySelector("#switchSession").click();
+  first.document.querySelector("#generateInvite").click();
+  await settle();
+  assert.match(storage.getItem("tl-boss-tracker-invite-v1:owner:shared"), /persisted/);
+
+  const reloaded = await mount({ storage, respond: async (path) => path === "/api/me" ? json(ownerState) : path === "/api/state" ? json({}) : json({ members: [] }) });
+  await reloaded.module.appReady;
+  reloaded.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(reloaded.document.querySelector("#inviteLink").value, "https://example.test/?join=persisted");
+  assert.equal(reloaded.document.querySelector("#copyInvite").hidden, false);
 });
 
 test("renders sanitized paginated history once while load-more is busy", async () => {

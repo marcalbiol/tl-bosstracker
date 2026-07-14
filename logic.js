@@ -5,6 +5,7 @@ export const MANUAL_REFRESH_COOLDOWN_MS = 15_000;
 export const NORMAL_DEFAULT_MINUTES = 75;
 export const NORMAL_MIN_MINUTES = 75;
 export const NORMAL_MAX_MINUTES = 180;
+export const READY_STALE_MS = 60 * 60 * 1000;
 export const DEFAULT_NORMAL_MINUTES = NORMAL_DEFAULT_MINUTES;
 export const DEFAULT_ELITE_MINUTES = ELITE_RESPAWN_MINUTES;
 export const clampZoom = (scale) => Math.min(2.5, Math.max(0.75, scale));
@@ -46,10 +47,11 @@ export const clampNormalMinutes = (value) => Math.min(NORMAL_MAX_MINUTES, Math.m
 export const getRespawnAt = (killedAt, respawnMinutes) => killedAt + respawnMinutes * 60 * 1000;
 
 export function normalizeNormalRecord(value = {}, fixedMinutes = null) {
+  const legacyDefaultMinutes = value?.respawnAt == null && Number(value?.respawnMinutes) === 120 ? NORMAL_DEFAULT_MINUTES : value?.respawnMinutes;
   return {
     kind: "normal",
     respawnAt: value.respawnAt ?? null,
-    respawnMinutes: fixedMinutes ?? clampNormalMinutes(value.respawnMinutes)
+    respawnMinutes: fixedMinutes ?? clampNormalMinutes(legacyDefaultMinutes)
   };
 }
 
@@ -98,7 +100,7 @@ export function resetNormalRecords(records) {
 
 export function getAllNotifications(records, now = Date.now()) {
   return records
-    .filter(({ respawnAt }) => respawnAt !== null)
+    .filter(({ respawnAt }) => getStatus(respawnAt, now).state !== "unknown")
     .sort((a, b) => {
       const aReady = getStatus(a.respawnAt, now).ready;
       const bReady = getStatus(b.respawnAt, now).ready;
@@ -142,7 +144,9 @@ export function getStatus(respawnAt, now = Date.now()) {
   if (respawnAt == null) return { state: "unknown", ready: false, remaining: 0 };
   const remaining = Math.max(0, respawnAt - now);
   const ready = remaining === 0;
-  return ready ? { state: "ready", ready, remaining, elapsed: Math.max(0, now - respawnAt) } : { state: "cooldown", ready, remaining };
+  if (!ready) return { state: "cooldown", ready, remaining };
+  const elapsed = Math.max(0, now - respawnAt);
+  return elapsed >= READY_STALE_MS ? { state: "unknown", ready: false, remaining: 0 } : { state: "ready", ready, remaining, elapsed };
 }
 
 export function formatDuration(milliseconds) {

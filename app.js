@@ -26,7 +26,7 @@ import {
   resetRecord,
   sortByRespawn
 } from "./logic.js";
-import { DUNGEONS, REGIONS, SPAWN_OVERLAYS, ZONES } from "./zones.js";
+import { DUNGEONS, REGIONS, SPAWN_OVERLAYS, ZONES, mapPoint, unmapPoint } from "./zones.js";
 
 const guestStorageKey = "tl-boss-tracker-guest-v1";
 const guestModeKey = "tl-boss-tracker-session-mode";
@@ -34,6 +34,7 @@ const overlayPreferenceKey = "tl-boss-tracker-spawn-overlay";
 const legacyStorageKey = "respawn-atlas-zones-v2";
 const alertPreferenceKey = "tl-boss-tracker-alerts";
 const alertedSpawnKey = "tl-boss-tracker-alerted-spawns";
+const inviteStoragePrefix = "tl-boss-tracker-invite-v1";
 const regionKeys = Object.keys(REGIONS);
 const readStorage = (key) => {
   try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch { return {}; }
@@ -96,13 +97,14 @@ const historyRequests = createRequestGate();
 let sharedStateReady = sessionMode === "guest";
 let sharedStateBusy = false;
 let inviteBusy = false;
+let inviteReplaceCurrent = false;
 let historyLoading = false;
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
-  authGate: $("#authGate"), discordLogin: $("#discordLogin"), guestLogin: $("#guestLogin"), authError: $("#authError"), sessionSetup: $("#sessionSetup"), setupAvatar: $("#setupAvatar"), setupUser: $("#setupUser"), setupError: $("#setupError"), createSession: $("#createSession"), joinForm: $("#joinForm"), joinCode: $("#joinCode"), setupLogout: $("#setupLogout"), appRoot: $("#appRoot"),
+  authGate: $("#authGate"), discordLogin: $("#discordLogin"), guestLogin: $("#guestLogin"), authError: $("#authError"), sessionSetup: $("#sessionSetup"), setupAvatar: $("#setupAvatar"), setupUser: $("#setupUser"), setupError: $("#setupError"), createSession: $("#createSession"), joinForm: $("#joinForm"), joinCode: $("#joinCode"), setupLogout: $("#setupLogout"), inviteDialog: $("#inviteDialog"), inviteDialogText: $("#inviteDialogText"), confirmInviteJoin: $("#confirmInviteJoin"), cancelInviteJoin: $("#cancelInviteJoin"), appRoot: $("#appRoot"),
   markers: $("#markers"), spawnOverlay: $("#spawnOverlay"), toggleSpawnOverlay: $("#toggleSpawnOverlay"), editSpawnOverlay: $("#editSpawnOverlay"), restoreSpawnOverlay: $("#restoreSpawnOverlay"), overlayEditor: $("#overlayEditor"), mapImage: $("#mapImage"), mapStage: $("#mapStage"), mapViewport: $("#mapViewport"),
-  dungeonBoard: $("#dungeonBoard"), zoomControls: $("#zoomControls"), mapLegend: $("#mapLegend"),
+  dungeonBoard: $("#dungeonBoard"), dungeonLocationDialog: $("#dungeonLocationDialog"), dungeonLocationTitle: $("#dungeonLocationTitle"), dungeonLocationImage: $("#dungeonLocationImage"), dungeonLocationError: $("#dungeonLocationError"), zoomControls: $("#zoomControls"), mapLegend: $("#mapLegend"), locationSearch: $("#locationSearch"), locationOptions: $("#locationOptions"), mapSearch: $("#mapSearch"), mapMessage: $("#mapMessage"), mapError: $("#mapError"),
   eliteView: $("#eliteView"), normalView: $("#normalView"), eliteCards: $("#eliteCards"), eliteName: $("#eliteName"),
   eliteStatus: $("#eliteStatus"), eliteCountdown: $("#eliteCountdown"), eliteLocation: $("#eliteLocation"), eliteRespawnTime: $("#eliteRespawnTime"),
   bossName: $("#bossName"), bossStatus: $("#bossStatus"), countdown: $("#countdown"), normalMinutes: $("#normalMinutes"),
@@ -110,12 +112,14 @@ const elements = {
   nextTitle: $("#nextTitle"), nextBosses: $("#nextBosses"), listTitle: $("#listTitle"), bossCount: $("#bossCount"), bossList: $("#bossList"),
   notificationToggle: $("#notificationToggle"), notificationPanel: $("#notificationPanel"), notificationCount: $("#notificationCount"), notificationList: $("#notificationList"),
   spawnAlertScope: $("#spawnAlertScope"),
-  manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), aliasForm: $("#aliasForm"), aliasInput: $("#aliasInput"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), memberSessionName: $("#memberSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
+  manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), aliasForm: $("#aliasForm"), aliasInput: $("#aliasInput"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), memberSessionName: $("#memberSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), helpToggle: $("#helpToggle"), helpDialog: $("#helpDialog"), helpStepTitle: $("#helpStepTitle"), helpProgress: $("#helpProgress"), helpBack: $("#helpBack"), helpNext: $("#helpNext"), helpClose: $("#helpClose"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
   respawnInput: $("#respawnInput"), toast: $("#toast")
 };
+elements.locationOptions.innerHTML = ZONES.map(({ name }) => `<option value="${name}"></option>`).join("");
 const mutationControls = ["#killElite", "#editEliteTime", "#resetElite", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#restoreSpawnOverlay", "#saveTime"];
 const canMutate = () => capabilities.canEdit && (sessionMode === "guest" || (sharedStateReady && !sharedStateBusy));
 const profileLabel = (profile) => profile?.inGameAlias ? `${profile.inGameAlias} · ${profile.displayName}` : profile?.displayName || "Guest";
+const inviteStorageKey = () => currentUser && activeSession ? `${inviteStoragePrefix}:${currentUser.id}:${activeSession.id}` : null;
 
 const normalPayload = ({ id, respawnAt, respawnMinutes }) => ({ id, kind: "normal", respawnAt, respawnMinutes });
 const elitePayload = ({ id, region, respawnAt, lastLocationId }) => ({ id, kind: "elite", region, respawnAt, lastLocationId });
@@ -141,6 +145,7 @@ function cacheConfirmedState() {
 }
 
 function clearSharedState() {
+  const storedInviteKey = inviteStorageKey();
   sharedStateRequests.invalidate();
   inviteRequests.invalidate();
   historyRequests.invalidate();
@@ -156,8 +161,28 @@ function clearSharedState() {
   elements.inviteLink.textContent = "";
   elements.copyInvite.hidden = true;
   elements.generateInvite.disabled = false;
+  if (storedInviteKey) localStorage.removeItem(storedInviteKey);
   elements.loadMoreHistory.disabled = false;
   historyCursor = null;
+}
+
+function showStoredInvite() {
+  const key = inviteStorageKey();
+  const savedInvite = key ? readStorage(key) : {};
+  const valid = capabilities.isOwner && savedInvite.expiresAt > Date.now()
+    && savedInvite.expiresAt === activeSession?.inviteExpiresAt
+    && savedInvite.generation === activeSession?.inviteGeneration
+    && typeof savedInvite.url === "string";
+  if (!valid) {
+    if (key) localStorage.removeItem(key);
+    elements.inviteLink.value = "";
+    elements.inviteLink.textContent = "";
+    elements.copyInvite.hidden = true;
+    return;
+  }
+  elements.inviteLink.value = savedInvite.url;
+  elements.inviteLink.textContent = savedInvite.url;
+  elements.copyInvite.hidden = false;
 }
 
 function recordLabel(record) {
@@ -214,7 +239,7 @@ function stopTracker() {
   clearInterval(pollTimer);
   initialized = false;
   elements.appRoot.hidden = true;
-  [elements.sessionPanel, elements.historyPanel, elements.timeDialog].forEach((dialog) => {
+  [elements.sessionPanel, elements.historyPanel, elements.helpDialog, elements.timeDialog, elements.inviteDialog, elements.dungeonLocationDialog].forEach((dialog) => {
     if (dialog.open) dialog.close();
   });
 }
@@ -228,6 +253,32 @@ function showLogin(message = "") {
   elements.sessionSetup.hidden = true;
   elements.authGate.hidden = false;
   elements.authError.textContent = message;
+  if (inviteCodeFromUrl()) openInviteDialog();
+}
+
+function inviteCodeFromUrl() {
+  return new URL(location.href).searchParams.get("join") || "";
+}
+
+function hasInviteCode() {
+  return Boolean(inviteCodeFromUrl());
+}
+
+function clearInviteFromUrl() {
+  const url = new URL(location.href);
+  url.searchParams.delete("join");
+  history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+function openInviteDialog() {
+  const invite = inviteCodeFromUrl();
+  if (!invite) return;
+  elements.joinCode.value = invite;
+  inviteReplaceCurrent = false;
+  elements.inviteDialogText.textContent = "Do you want to join this session now? You can still create your own session or use another invite if you cancel.";
+  elements.confirmInviteJoin.textContent = "Accept";
+  elements.confirmInviteJoin.disabled = false;
+  if (!elements.inviteDialog.open) elements.inviteDialog.showModal();
 }
 
 function showSetup() {
@@ -237,8 +288,8 @@ function showSetup() {
   elements.setupAvatar.src = currentUser.avatarUrl;
   elements.setupAvatar.alt = `${currentUser.displayName}'s Discord avatar`;
   elements.setupUser.textContent = profileLabel(currentUser);
-  const invite = new URL(location.href).searchParams.get("join");
-  if (invite) elements.joinCode.value = invite;
+  const invite = inviteCodeFromUrl();
+  if (invite) openInviteDialog();
 }
 
 async function api(path, options = {}) {
@@ -247,7 +298,7 @@ async function api(path, options = {}) {
   const response = await fetch(path, { ...options, headers, credentials: "same-origin", body: options.body === undefined ? undefined : JSON.stringify(options.body) });
   let body = null;
   try { body = await response.json(); } catch { /* Some failures may not return JSON. */ }
-  if (!response.ok) throw Object.assign(new Error(response.status === 409 && body?.error ? body.error : "Request failed"), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(body?.error || "Request failed"), { status: response.status, body });
   return body;
 }
 
@@ -360,6 +411,7 @@ const statusTime = (status) => status.state === "unknown" ? "--:--:--" : formatD
 
 function setRegionMap(focusLocation = false) {
   const region = REGIONS[regionFilter];
+  elements.mapError.hidden = true;
   elements.mapImage.src = new URL(region.map, import.meta.url).href;
   elements.mapImage.alt = `${region.label} boss map`;
   view = { scale: focusLocation ? 1.15 : 1, x: 0, y: 0 };
@@ -386,6 +438,19 @@ function applyView() {
   elements.mapStage.style.transform = `translate(calc(-50% + ${view.x}px), calc(-50% + ${view.y}px)) scale(${view.scale})`;
 }
 
+function focusMapLocation({ x, y }) {
+  const region = REGIONS[regionFilter];
+  ({ x, y } = mapPoint(regionFilter, { x, y }));
+  const width = Number.parseFloat(elements.mapStage.style.width) || region.width;
+  const height = Number.parseFloat(elements.mapStage.style.height) || region.height;
+  view = {
+    scale: 1.75,
+    x: ((50 - x) / 100) * width * 1.75,
+    y: ((50 - y) / 100) * height * 1.75
+  };
+  applyView();
+}
+
 function setMapSurface() {
   const showDungeons = trackerMode === "dungeon";
   if (showDungeons) overlayEditing = false;
@@ -394,6 +459,7 @@ function setMapSurface() {
   elements.zoomControls.hidden = showDungeons;
   elements.overlayEditor.hidden = showDungeons;
   elements.mapLegend.hidden = showDungeons;
+  elements.mapSearch.hidden = showDungeons;
   if (!showDungeons) setRegionMap(trackerMode === "elite" && selectedElite().lastLocationId !== null);
   renderSpawnOverlay();
 }
@@ -401,7 +467,22 @@ function setMapSurface() {
 function renderSpawnOverlay() {
   const overlay = selectedOverlay();
   elements.spawnOverlay.hidden = !spawnOverlayVisible;
-  elements.spawnOverlay.innerHTML = (overlay?.points || []).map(({ x, y }, index) => `<button type="button" class="spawn-point" data-overlay-index="${index}" style="left:${x}%;top:${y}%" aria-label="Remove approximate boss location"${canMutate() ? "" : " disabled"}>☠</button>`).join("");
+  const points = [];
+  (overlay?.points || []).forEach((point, index) => {
+    const { x, y } = mapPoint(regionFilter, point);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 100 || y < 0 || y > 100) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "spawn-point";
+    button.dataset.overlayIndex = index;
+    button.style.left = `${x}%`;
+    button.style.top = `${y}%`;
+    button.setAttribute("aria-label", "Remove approximate boss location");
+    button.disabled = !canMutate();
+    button.textContent = "☠";
+    points.push(button);
+  });
+  elements.spawnOverlay.replaceChildren(...points);
   elements.spawnOverlay.setAttribute("aria-hidden", String(!overlayEditing));
   elements.mapStage.classList.toggle("is-editing", overlayEditing);
   elements.toggleSpawnOverlay.setAttribute("aria-pressed", String(spawnOverlayVisible));
@@ -411,22 +492,44 @@ function renderSpawnOverlay() {
   elements.restoreSpawnOverlay.hidden = !overlayEditing || !canMutate();
 }
 
+function mapMarker({ id, className, tooltip, x, y, disabled = false }) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.dataset.id = id;
+  button.dataset.tooltip = tooltip;
+  button.style.left = `${x}%`;
+  button.style.top = `${y}%`;
+  button.setAttribute("aria-label", tooltip);
+  button.disabled = disabled;
+  button.append(document.createElement("span"));
+  return button;
+}
+
 function renderMarkers(now) {
   if (trackerMode === "elite") {
     const elite = selectedElite();
-    elements.markers.innerHTML = ZONES.filter(({ region }) => region === regionFilter).map((zone) => {
+    elements.markers.replaceChildren(...ZONES.filter(({ region }) => region === regionFilter).map((zone) => {
+      const { x, y } = mapPoint(regionFilter, zone);
       const location = zone.id === elite.lastLocationId ? " is-elite-location" : "";
-      return `<button class="boss-marker unknown${location}" style="left:${zone.x}%;top:${zone.y}%" data-id="${zone.id}" aria-label="${zone.name}${location ? ", last Elite location" : ""}"${canMutate() ? "" : " disabled"}><span></span></button>`;
-    }).join("");
+      const tooltip = `${zone.name} · ${location ? "Last Elite location" : "Possible Elite location"}`;
+      return mapMarker({ id: zone.id, className: `boss-marker unknown${location}`, tooltip, x, y, disabled: !canMutate() });
+    }));
     return;
   }
-  elements.markers.innerHTML = contentMode === "zone" ? currentNormalBosses().map((boss) => {
+  if (contentMode !== "zone") {
+    elements.markers.replaceChildren();
+    return;
+  }
+  elements.markers.replaceChildren(...currentNormalBosses().map((boss) => {
+    const { x, y } = mapPoint(regionFilter, boss);
     const status = getStatus(boss.respawnAt, now);
     const selected = boss.id === selectedNormalId ? " is-selected" : "";
     const hidden = normalFilter === "all" || normalFilter === status.state ? "" : " is-hidden";
     const label = status.state === "unknown" ? "unknown" : status.ready ? "available" : formatDuration(status.remaining);
-    return `<button class="boss-marker ${status.state}${selected}${hidden}" style="left:${boss.x}%;top:${boss.y}%" data-id="${boss.id}" aria-label="${boss.name}, ${label}"><span></span></button>`;
-  }).join("") : "";
+    const tooltip = `${boss.name} · ${status.state === "unknown" ? "Unknown" : status.ready ? "Available" : `${label} remaining`}`;
+    return mapMarker({ id: boss.id, className: `boss-marker ${status.state}${selected}${hidden}`, tooltip, x, y });
+  }));
 }
 
 function renderElite(now) {
@@ -456,7 +559,8 @@ function renderDungeonBoard(now) {
   elements.dungeonBoard.innerHTML = `<header><div><p class="eyebrow">Confirmed 4 hour cycle</p><h2>Dungeons</h2></div><span>${cards.length} shown</span></header><div class="dungeon-grid">` + cards.map((boss) => {
     const status = getStatus(boss.respawnAt, now);
     const stateText = status.state === "unknown" ? "Unknown" : status.ready ? `Available for ${formatDuration(status.elapsed)}` : formatDuration(status.remaining);
-    return `<button data-id="${boss.id}" class="dungeon-card ${status.state}${boss.id === selectedNormalId ? " is-selected" : ""}"><small>${REGIONS[boss.region].label} · Dungeon</small><strong>${boss.name}</strong><time>${stateText}</time></button>`;
+    const photo = boss.locationImage ? `<span class="dungeon-photo-wrap"><button type="button" class="dungeon-photo" data-photo-id="${boss.id}" aria-label="View ${boss.name} location photo">⌖</button><span class="dungeon-photo-preview" role="tooltip"><img src="${new URL(boss.locationImage, import.meta.url).href}" alt="${boss.name} location preview"></span></span>` : "";
+    return `<article class="dungeon-card ${status.state}${boss.id === selectedNormalId ? " is-selected" : ""}"><button type="button" data-id="${boss.id}" class="dungeon-select"><small>${REGIONS[boss.region].label} · Dungeon</small><strong>${boss.name}</strong><time>${stateText}</time></button>${photo}</article>`;
   }).join("") + "</div>";
 }
 
@@ -561,7 +665,7 @@ async function showTracker() {
 }
 
 async function checkAuth() {
-  if (sessionMode === "guest") return showTracker();
+  if (sessionMode === "guest" && !hasInviteCode()) return showTracker();
   return refreshMe();
 }
 
@@ -570,6 +674,11 @@ async function refreshMe() {
     const result = await api("/api/me", { cache: "no-store" });
     currentUser = result.user;
     activeSession = result.session;
+    if (hasInviteCode()) {
+      localStorage.removeItem(guestModeKey);
+      sessionMode = "shared";
+      return showSetup();
+    }
     if (!activeSession) {
       clearSharedState();
       return showSetup();
@@ -588,15 +697,28 @@ async function refreshMe() {
 
 async function completeSetup(path, body) {
   elements.setupError.textContent = "";
+  const previousInviteKey = inviteStorageKey();
   try {
     await api(path, { method: "POST", body });
     if (path === "/api/session/join") {
-      const url = new URL(location.href);
-      url.searchParams.delete("join");
-      history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      if (previousInviteKey) localStorage.removeItem(previousInviteKey);
+      clearInviteFromUrl();
     }
     await refreshMe();
   } catch (error) {
+    if (path === "/api/session/join" && error?.body?.code === "SESSION_SWITCH_REQUIRED") {
+      inviteReplaceCurrent = true;
+      elements.inviteDialogText.textContent = `Switch from ${error.body.currentSession.name} to ${error.body.targetSession.name}?`;
+      elements.confirmInviteJoin.textContent = "Switch session";
+      elements.inviteDialog.showModal();
+      return;
+    }
+    if (path === "/api/session/join" && error?.body?.code === "OWNED_SESSION_BLOCKS_SWITCH") {
+      elements.inviteDialogText.textContent = `You own ${error.body.currentSession.name}. Delete or transfer it before joining ${error.body.targetSession.name}.`;
+      elements.confirmInviteJoin.disabled = true;
+      elements.inviteDialog.showModal();
+      return;
+    }
     await handleApiFailure(error, "setup");
   }
 }
@@ -740,6 +862,7 @@ elements.switchSession.addEventListener("click", () => {
   elements.ownerPanel.hidden = !capabilities.isOwner;
   elements.memberPanel.hidden = !capabilities.canLeave;
   elements.memberSessionName.textContent = activeSession.name;
+  showStoredInvite();
   elements.sessionPanel.showModal();
   if (capabilities.isOwner) loadMembers();
 });
@@ -748,6 +871,23 @@ elements.createSession.addEventListener("click", () => completeSetup("/api/sessi
 elements.joinForm.addEventListener("submit", (event) => {
   event.preventDefault();
   completeSetup("/api/session/join", { code: elements.joinCode.value.trim() });
+});
+elements.confirmInviteJoin.addEventListener("click", async () => {
+  if (!currentUser) {
+    localStorage.removeItem(guestModeKey);
+    sessionMode = "shared";
+    location.href = elements.discordLogin.href;
+    return;
+  }
+  elements.inviteDialog.close();
+  await completeSetup("/api/session/join", { code: elements.joinCode.value.trim(), ...(inviteReplaceCurrent ? { replaceCurrent: true } : {}) });
+});
+elements.cancelInviteJoin.addEventListener("click", async () => {
+  clearInviteFromUrl();
+  elements.joinCode.value = "";
+  elements.inviteDialog.close();
+  if (activeSession) await showTracker();
+  else if (sessionMode === "guest" && !currentUser) await showTracker();
 });
 elements.aliasForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -773,8 +913,11 @@ elements.generateInvite.addEventListener("click", async () => {
   const request = inviteRequests.begin();
   const sessionId = activeSession?.id;
   try {
-    const { url } = await api("/api/session/invite", { method: "POST" });
+    const { url, expiresAt, generation } = await api("/api/session/invite", { method: "POST" });
     if (!inviteRequests.isCurrent(request) || activeSession?.id !== sessionId) return;
+    activeSession.inviteExpiresAt = expiresAt;
+    activeSession.inviteGeneration = generation;
+    localStorage.setItem(inviteStorageKey(), JSON.stringify({ url, expiresAt, generation }));
     elements.inviteLink.value = url;
     elements.inviteLink.textContent = url;
     elements.copyInvite.hidden = false;
@@ -804,6 +947,8 @@ elements.memberList.addEventListener("click", async (event) => {
       await loadMembers();
     } else if (confirm("Kick this member from the session?")) {
       await api(`/api/session/members/${encodeURIComponent(userId)}`, { method: "DELETE" });
+      const key = inviteStorageKey();
+      if (key) localStorage.removeItem(key);
       inviteRequests.invalidate();
       inviteBusy = false;
       elements.generateInvite.disabled = false;
@@ -868,6 +1013,41 @@ elements.regionNav.addEventListener("click", (event) => {
   render();
 });
 
+function selectSearchedLocation(showMissing = false) {
+  const query = elements.locationSearch.value.trim().toLocaleLowerCase();
+  if (!query) {
+    elements.mapMessage.textContent = "";
+    if (trackerMode !== "dungeon") setRegionMap(false);
+    return false;
+  }
+  const zone = ZONES.find(({ name }) => name.toLocaleLowerCase() === query);
+  if (!zone) {
+    elements.mapMessage.textContent = showMissing && query ? "Location not found." : "";
+    return false;
+  }
+  elements.mapMessage.textContent = "";
+  trackerMode = "normal";
+  contentMode = "zone";
+  regionFilter = zone.region;
+  selectedNormalId = zone.id;
+  setMapSurface();
+  render();
+  focusMapLocation(zone);
+  return true;
+}
+
+elements.locationSearch.addEventListener("input", () => selectSearchedLocation(false));
+elements.locationSearch.addEventListener("search", () => selectSearchedLocation(false));
+elements.locationSearch.addEventListener("change", () => selectSearchedLocation(true));
+elements.locationSearch.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  selectSearchedLocation(true);
+});
+
+elements.mapImage.addEventListener("error", () => { elements.mapError.hidden = false; });
+elements.mapImage.addEventListener("load", () => { elements.mapError.hidden = true; });
+
 $("#normalFilter").addEventListener("change", (event) => {
   normalFilter = event.target.value;
   render();
@@ -877,8 +1057,35 @@ function selectNormal(event) {
   const item = event.target.closest("[data-id]");
   if (!item) return;
   selectedNormalId = Number(item.dataset.id);
+  const boss = selectedBoss();
+  if (boss?.contentType === "zone" && boss.region !== regionFilter) {
+    regionFilter = boss.region;
+    setMapSurface();
+  }
   render();
+  if (boss?.contentType === "zone") focusMapLocation(boss);
 }
+
+elements.dungeonBoard.addEventListener("click", (event) => {
+  const button = event.target.closest(".dungeon-photo");
+  if (!button) return;
+  const boss = normalBosses.find(({ id }) => id === Number(button.dataset.photoId));
+  if (!boss?.locationImage) return;
+  elements.dungeonLocationTitle.textContent = `${boss.name} location`;
+  elements.dungeonLocationImage.src = new URL(boss.locationImage, import.meta.url).href;
+  elements.dungeonLocationImage.alt = `${boss.name} boss location`;
+  elements.dungeonLocationError.hidden = true;
+  elements.dungeonLocationImage.hidden = false;
+  elements.dungeonLocationDialog.showModal();
+});
+elements.dungeonLocationImage.addEventListener("load", () => {
+  elements.dungeonLocationImage.hidden = false;
+  elements.dungeonLocationError.hidden = true;
+});
+elements.dungeonLocationImage.addEventListener("error", () => {
+  elements.dungeonLocationImage.hidden = true;
+  elements.dungeonLocationError.hidden = false;
+});
 
 [elements.bossList, elements.nextBosses, elements.dungeonBoard].forEach((container) => container.addEventListener("click", selectNormal));
 
@@ -892,6 +1099,7 @@ elements.markers.addEventListener("click", async (event) => {
     if (await persist(elite)) notify(`${ZONES.find((zone) => zone.id === id)?.name}: saved as last Elite location`);
   } else selectedNormalId = id;
   render();
+  if (trackerMode !== "elite") focusMapLocation(selectedBoss());
 });
 
 elements.eliteLocation.addEventListener("change", async (event) => {
@@ -1070,6 +1278,36 @@ document.addEventListener("click", (event) => {
   elements.notificationToggle.setAttribute("aria-expanded", "false");
 });
 
+const helpSteps = [...elements.helpDialog.querySelectorAll("[data-help-step]")];
+let helpStep = 0;
+
+function renderHelpStep() {
+  helpSteps.forEach((step, index) => { step.hidden = index !== helpStep; });
+  elements.helpStepTitle.textContent = helpSteps[helpStep].dataset.title;
+  elements.helpProgress.textContent = `Step ${helpStep + 1} of ${helpSteps.length}`;
+  elements.helpBack.hidden = helpStep === 0;
+  elements.helpNext.textContent = helpStep === helpSteps.length - 1 ? "Finish" : "Next";
+}
+
+function closeHelp() {
+  elements.helpDialog.close();
+  elements.helpToggle.focus();
+}
+
+elements.helpToggle.addEventListener("click", () => {
+  helpStep = 0;
+  renderHelpStep();
+  elements.helpDialog.showModal();
+});
+elements.helpBack.addEventListener("click", () => { helpStep -= 1; renderHelpStep(); });
+elements.helpNext.addEventListener("click", () => {
+  if (helpStep === helpSteps.length - 1) return closeHelp();
+  helpStep += 1;
+  renderHelpStep();
+});
+elements.helpClose.addEventListener("click", closeHelp);
+elements.helpDialog.addEventListener("close", () => elements.helpToggle.focus());
+
 function zoom(delta) {
   view.scale = clampZoom(view.scale + delta);
   if (view.scale <= 1) view.x = view.y = 0;
@@ -1106,9 +1344,11 @@ elements.mapStage.addEventListener("click", async (event) => {
   } else {
     if (overlay.points.length >= 200) return notify("Location limit reached");
     const rect = elements.mapStage.getBoundingClientRect();
-    const x = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100));
-    const y = Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100));
-    overlay.points.push({ x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 });
+    const point = unmapPoint(regionFilter, {
+      x: Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100)),
+      y: Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100))
+    });
+    overlay.points.push({ x: Math.round(point.x * 100) / 100, y: Math.round(point.y * 100) / 100 });
     await persist(overlay, "add-spawn-location");
   }
 });

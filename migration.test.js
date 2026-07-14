@@ -24,9 +24,18 @@ test("the profile alias migration keeps Discord identity separate from the in-ga
   assert.match(sql, /ALTER TABLE discord_users ADD COLUMN in_game_alias TEXT/i);
 });
 
+test("invite expiry migration adds revocable 24 hour invite metadata", () => {
+  const path = new URL("./migrations/0005_invite_expiry.sql", import.meta.url);
+  assert.equal(existsSync(path), true, "0005 invite expiry migration must exist");
+  const sql = readFileSync(path, "utf8");
+  assert.match(sql, /ALTER TABLE boss_sessions ADD COLUMN invite_expires_at INTEGER/i);
+  assert.match(sql, /ALTER TABLE boss_sessions ADD COLUMN invite_generation INTEGER NOT NULL DEFAULT 0/i);
+});
+
 test("Wrangler schedules daily expiry cleanup and contains no secret values", () => {
   const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
   assert.match(config, /"crons"\s*:\s*\[\s*"0 0 \* \* \*"\s*\]/);
-  assert.match(config, /"APP_ORIGIN"\s*:\s*"https:\/\/tl-boss-tracker\.mvrk-dev\.workers\.dev"/);
+  assert.match(config, /"APP_ORIGIN"\s*:\s*"https:\/\/tnl-bosstracker\.mvrk-dev\.workers\.dev"/);
+  assert.match(config, /"run_worker_first"\s*:\s*true/);
   assert.doesNotMatch(config, /DISCORD_CLIENT_SECRET|SESSION_SECRET/);
 });

@@ -17,7 +17,7 @@ npx wrangler deploy --dry-run
 
 Confirm the production URL you want to use for `APP_ORIGIN`.
 
-- If you will keep `https://tl-boss-tracker.mvrk-dev.workers.dev`, the current config already matches it.
+- If you will keep `https://tnl-bosstracker.mvrk-dev.workers.dev`, the current config already matches it.
 - If you will use a custom domain, update `APP_ORIGIN` in [wrangler.jsonc](C:/Users/marca/Desktop/boss-tracker/wrangler.jsonc) before deploying and add the same URL to Discord.
 
 ## Production checklist

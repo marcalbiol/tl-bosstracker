@@ -24,6 +24,26 @@ test("keeps spawn-location actions in the static shell", async () => {
   assert.match(app, /restore-spawn-locations/);
 });
 
+test("keeps map marker positions out of CSP-blocked inline HTML", async () => {
+  const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
+  assert.doesNotMatch(app, /style="left:\$\{x\}%;top:\$\{y\}%/);
+});
+
+test("styles interactive map help for desktop, keyboard, and narrow screens", async () => {
+  const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  assert.match(css, /\.map-search/);
+  assert.match(css, /\.boss-marker:focus-visible::after/);
+  assert.match(css, /\.boss-marker\s*\{[^}]*width:\s*128px[^}]*height:\s*64px/s);
+  assert.match(css, /\.help-dialog/);
+  assert.match(css, /@media \(max-width: 900px\)/);
+});
+
+test("visually separates session management from logout", async () => {
+  const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  assert.match(css, /\.session-chip\s*\{[^}]*gap:\s*(?:8|9|1\d)px/s);
+  assert.match(css, /#logout\s*\{[^}]*border-top:[^}]*color:/s);
+});
+
 test("releases shared reset state before reloading after a failed reset", async () => {
   const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
   const handler = app.slice(app.indexOf('$("#resetNormalTimers")'), app.indexOf("function openTimeDialog"));
@@ -41,4 +61,12 @@ test("documents Discord sessions and local-safe operations without legacy PIN gu
   assert.match(readme, /off.*all.*elite-dungeon/is);
   assert.doesNotMatch(readme, /ACCESS_PIN|four-digit shared PIN|offline queue|anonymous browser actor|POST \/api\/auth|Signed session cookie/i);
   assert.doesNotMatch(readme, /wrangler d1 migrations apply[^\n]*--remote|npx wrangler deploy\s*```/i);
+});
+
+test("documents safe regional replacements and the deferred world-map calibration", async () => {
+  const readme = await readFile(new URL("./README.md", import.meta.url), "utf8");
+  assert.match(readme, /replacement regional maps/i);
+  assert.match(readme, /same geographic framing/i);
+  assert.match(readme, /\{ x, y, width, height \}/);
+  assert.match(readme, /local.*percent.*world/is);
 });

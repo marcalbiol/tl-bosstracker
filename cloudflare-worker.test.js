@@ -38,7 +38,7 @@ function fakeDb({ auth = null, first = {}, all = {}, batchError = null, batchCha
       return statements.map(({ sql, args }, index) => ({
         success: true,
         meta: { changes: typeof batchChanges === "function" ? batchChanges(sql, args, index) : batchChanges },
-        results: lookup(batchRows, sql, args) ?? (sql.includes("SELECT b.id, b.name") ? [{ id: "s1", name: "Indomitable" }] : sql.includes(" AS authorized") ? [{ authorized: 1 }] : [])
+        results: lookup(batchRows, sql, args) ?? (sql.includes("RETURNING invite_generation") ? [{ invite_generation: 1 }] : sql.includes("SELECT b.id, b.name") ? [{ id: "s1", name: "Indomitable" }] : sql.includes(" AS authorized") ? [{ authorized: 1 }] : [])
       }));
     }
   };
@@ -55,7 +55,9 @@ const user = ({ id = "100", sessionId = null, ownerId = null, canWrite = 0 } = {
   session_name: sessionId ? "Indomitable" : null,
   owner_user_id: ownerId,
   can_write: canWrite,
-  last_write_at: sessionId ? 1234 : null
+  last_write_at: sessionId ? 1234 : null,
+  invite_expires_at: sessionId ? Date.now() + 60_000 : null,
+  invite_generation: sessionId ? 1 : null
 });
 
 const envFor = (DB) => ({
@@ -83,6 +85,8 @@ test("Discord OAuth validates its cookie and state, discards the provider token,
   const env = envFor(DB);
   const start = await worker.fetch(request("/api/auth/discord?returnTo=%2F%3Fjoin%3Dabc", { cookie: null }), env);
   assert.equal(start.status, 302);
+  assert.equal(start.headers.get("X-Frame-Options"), "DENY");
+  assert.match(start.headers.get("Content-Security-Policy"), /frame-ancestors 'none'/);
   const authorize = new URL(start.headers.get("location"));
   assert.equal(authorize.origin + authorize.pathname, "https://discord.com/oauth2/authorize");
   assert.equal(authorize.searchParams.get("scope"), "identify");
@@ -122,6 +126,23 @@ test("Discord OAuth validates its cookie and state, discards the provider token,
   const badState = await worker.fetch(request("/api/auth/discord/callback?code=x&state=bad", { cookie: null, headers: { Cookie: `${STATE_COOKIE}=bad` } }), env);
   assert.equal(badState.status, 400);
   assert.deepEqual(await badState.json(), { error: "Invalid OAuth request" });
+});
+
+test("adds security headers to static assets and API responses", async () => {
+  const env = envFor(fakeDb());
+  env.ASSETS = { fetch: () => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }) };
+
+  for (const response of [
+    await worker.fetch(request("/", { cookie: null }), env),
+    await worker.fetch(request("/api/me", { cookie: null }), env)
+  ]) {
+    assert.equal(response.headers.get("X-Frame-Options"), "DENY");
+    assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
+    assert.match(response.headers.get("Permissions-Policy"), /camera=\(\)/);
+    assert.match(response.headers.get("Content-Security-Policy"), /default-src 'self'/);
+    assert.match(response.headers.get("Content-Security-Policy"), /img-src 'self' https:\/\/cdn\.discordapp\.com data:/);
+  }
 });
 
 test("Discord provider and configuration failures are generic", async () => {
@@ -250,14 +271,17 @@ test("users create one session and join another only through a hashed invite", a
 
   const ownerDb = fakeDb({ auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }) });
   const invite = await worker.fetch(request("/api/session/invite", { method: "POST" }), envFor(ownerDb));
-  const inviteUrl = new URL((await invite.json()).url);
+  const inviteBody = await invite.json();
+  const inviteUrl = new URL(inviteBody.url);
   const code = inviteUrl.searchParams.get("join");
+  assert.equal(inviteBody.generation, 1);
+  assert.ok(inviteBody.expiresAt > Date.now() + 23 * 60 * 60 * 1000);
   assert.ok(Buffer.from(code, "base64url").length >= 16);
   const inviteUpdate = lastBatch(ownerDb).find(({ sql }) => sql.includes("invite_hash"));
   assert.ok(inviteUpdate.args.includes(hashToken(code)));
   assert.equal(inviteUpdate.args.includes(code), false);
 
-  const joinDb = fakeDb({ auth: user({ id: "200" }) });
+  const joinDb = fakeDb({ auth: user({ id: "200" }), first: { "SELECT id, name FROM boss_sessions": { id: "s1", name: "Indomitable" } } });
   const joined = await worker.fetch(request("/api/session/join", { method: "POST", body: { code } }), envFor(joinDb));
   assert.equal(joined.status, 200);
   assert.equal((await joined.json()).role, "reader");

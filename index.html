@@ -20,6 +20,12 @@
       <div class="auth-divider"><span>or</span></div>
       <button id="guestLogin" class="guest-login" type="button">Continue as guest</button>
       <p class="guest-copy">Guest timers stay only in this browser and never modify a server.</p>
+      <details id="authHowTo" class="inline-guide">
+        <summary>How it works</summary>
+        <p><strong>Discord</strong> identifies you and lets you create or join a shared session.</p>
+        <p><strong>Guest</strong> keeps every timer private in this browser.</p>
+        <p>Inside a shared session, permitted members update the same boss records in real time.</p>
+      </details>
       <p id="authError" class="auth-error" role="alert"></p>
     </section>
 
@@ -36,6 +42,11 @@
         <input id="joinCode" name="join" autocomplete="off" required />
         <button type="submit">Join session</button>
       </form>
+      <details id="setupHowTo" class="inline-guide">
+        <summary>Need help choosing?</summary>
+        <p><strong>Create</strong> starts a session you own. <strong>Join</strong> uses an invite from another owner.</p>
+        <p>Owners manage members and roles; writers update timers, while readers can only view them.</p>
+      </details>
       <p id="setupError" class="auth-error" role="alert"></p>
     </section>
 
@@ -64,6 +75,7 @@
           </div>
           <button id="manualRefresh" class="manual-refresh" type="button" title="Refresh shared timers now">↻ <span>Refresh</span></button>
           <button id="historyToggle" class="manual-refresh" type="button">History</button>
+          <button id="helpToggle" class="manual-refresh" type="button">Help</button>
           <div class="user-profile">
             <img id="userAvatar" alt="" hidden />
             <span><strong id="userDisplayName">Guest</strong><small><span id="sessionLabel">This browser</span> · <span id="sessionRole">guest</span></small></span>
@@ -78,6 +90,13 @@
 
       <main id="appShell" class="app-shell">
         <section class="map-viewport" id="mapViewport" aria-label="Boss map">
+          <div id="mapSearch" class="map-search">
+            <label for="locationSearch">Find a location</label>
+            <input id="locationSearch" type="search" list="locationOptions" autocomplete="off" placeholder="Search all territories" />
+            <datalist id="locationOptions"></datalist>
+            <p id="mapMessage" role="status" aria-live="polite"></p>
+          </div>
+          <div id="mapError" class="map-error" role="alert" hidden>Map image unavailable. Timers and location controls are still safe to use.</div>
           <div class="map-stage" id="mapStage">
             <img id="mapImage" src="./assets/regions/laslan.png" alt="Laslan boss map" draggable="false" />
             <div id="spawnOverlay" class="spawn-overlay" aria-hidden="true"></div>
@@ -211,6 +230,57 @@
       <h2>History</h2>
       <div id="historyList" class="history-list"></div>
       <button id="loadMoreHistory" type="button" hidden>Load more</button>
+    </dialog>
+
+    <dialog id="inviteDialog" class="help-dialog" aria-labelledby="inviteDialogTitle">
+      <div class="help-dialog-content">
+        <p class="eyebrow">Session invite</p>
+        <h2 id="inviteDialogTitle">You were invited to a shared session</h2>
+        <article>
+          <p id="inviteDialogText">Do you want to join this session now? You can still create your own session or use another invite if you cancel.</p>
+        </article>
+        <div class="dialog-actions">
+          <button id="cancelInviteJoin" type="button">Cancel</button>
+          <button id="confirmInviteJoin" class="dialog-primary" type="button">Accept</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="dungeonLocationDialog" class="dungeon-location-dialog" aria-labelledby="dungeonLocationTitle">
+      <form method="dialog">
+        <button class="dungeon-location-close" aria-label="Close dungeon location photo">×</button>
+        <h2 id="dungeonLocationTitle"></h2>
+        <img id="dungeonLocationImage" alt="" />
+        <p id="dungeonLocationError" role="alert" hidden>Location image unavailable.</p>
+      </form>
+    </dialog>
+
+    <dialog id="helpDialog" class="help-dialog" aria-labelledby="helpStepTitle">
+      <div class="help-dialog-content">
+        <p class="eyebrow">Boss Tracker guide</p>
+        <h2 id="helpStepTitle"></h2>
+        <article data-help-step data-title="Choose how to enter">
+          <p>Use Discord for a shared identity and synced sessions. Choose Guest for private timers stored only in this browser.</p>
+        </article>
+        <article data-help-step data-title="Share a session" hidden>
+          <p>Create a session to own it, or join with an invite. Owners manage access, writers update records, and readers view them.</p>
+        </article>
+        <article data-help-step data-title="Navigate the map" hidden>
+          <p>Switch territories, search any location, select markers or list entries, and use zoom, drag, reset, and location layers to inspect the map.</p>
+        </article>
+        <article data-help-step data-title="Track bosses and alerts" hidden>
+          <p>Select Elite, Normal, or Dungeon records. Mark a defeat, enter a known kill time, adjust normal estimates, and enable ten-minute alerts.</p>
+        </article>
+        <article data-help-step data-title="Manage shared records" hidden>
+          <p>Open Session to manage invites and members. Use History to review changes, Boss alerts to see every timer, and Refresh to sync immediately.</p>
+        </article>
+        <p id="helpProgress" class="help-progress" aria-live="polite"></p>
+        <div class="dialog-actions">
+          <button id="helpBack" type="button">Back</button>
+          <button id="helpClose" type="button">Close</button>
+          <button id="helpNext" class="dialog-primary" type="button">Next</button>
+        </div>
+      </div>
     </dialog>
 
     <dialog id="timeDialog">

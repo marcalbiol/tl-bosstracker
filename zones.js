@@ -1,9 +1,19 @@
 export const REGIONS = {
-  laslan: { label: "Laslan", map: "./assets/regions/laslan.png", width: 544, height: 772 },
-  stonegard: { label: "Stonegard", map: "./assets/regions/stonegard.png", width: 751, height: 832 },
-  talandre: { label: "Talandre", map: "./assets/regions/talandre.png", width: 890, height: 600 },
-  nix: { label: "Nix", map: "./assets/regions/nix.png", width: 810, height: 929 }
+  laslan: { label: "Laslan", map: "./assets/regions/laslan.png", width: 563, height: 722, transform: [.89070608, 1.01196512, 12.74746392, 2.93837953] },
+  stonegard: { label: "Stonegard", map: "./assets/regions/stonegard.png", width: 782, height: 647, transform: [.93654649, 1.23574219, -1.2912597, -1.01735268] },
+  talandre: { label: "Talandre", map: "./assets/regions/talandre.png", width: 889, height: 594, transform: [1, 600 / 594, 0, 0] },
+  nix: { label: "Nix", map: "./assets/regions/nix.png", width: 829, height: 794, transform: [.802198, .97456101, 21.79735362, 5.58497063] }
 };
+
+export function mapPoint(region, { x, y }) {
+  const [scaleX, scaleY, offsetX, offsetY] = REGIONS[region].transform;
+  return { x: x * scaleX + offsetX, y: y * scaleY + offsetY };
+}
+
+export function unmapPoint(region, { x, y }) {
+  const [scaleX, scaleY, offsetX, offsetY] = REGIONS[region].transform;
+  return { x: (x - offsetX) / scaleX, y: (y - offsetY) / scaleY };
+}
 
 const zoneData = [
   ["laslan", "Fonos Basin", 33.8, 6.4],
@@ -43,7 +53,7 @@ export const ZONES = zoneData.map(([region, name, x, y], index) => ({ id: index 
 const points = (values) => values.map(([x, y]) => ({ x, y }));
 
 export const SPAWN_OVERLAYS = {
-  stonegard: points([[0.4,21.6],[48.9,13.5],[60.7,12.3],[55.1,18.1],[42.3,27.9],[48.5,32.1],[64,30],[75.1,33.8],[83.6,31.4],[35.3,41.3],[75.4,52.6],[80.6,61.8],[26.6,68.3],[45.9,76.7],[43.3,80.8],[12.6,80.4],[14.9,82]]),
+  stonegard: points([[48.9,13.5],[60.7,12.3],[55.1,18.1],[42.3,27.9],[48.5,32.1],[64,30],[75.1,33.8],[83.6,31.4],[35.3,41.3],[75.4,52.6],[80.6,61.8],[26.6,68.3],[45.9,76.7],[43.3,80.8],[12.6,80.4]]),
   laslan: points([[35.2,8.1],[20.2,17.1],[35.3,16.1],[47.7,26],[39.8,30.4],[58.4,33],[48,38.1],[68.4,51.8],[73.1,52.7],[96.3,56.8],[54.2,68.8],[62.2,76.2],[69.4,89.5]]),
   talandre: points([[4.4,10.9],[18.6,20],[11.2,32.2],[18.4,34.9],[50,23],[52.9,24],[63.7,15.7],[60.1,36.5],[64.7,61.3],[68.2,60],[61.9,75.9],[63.9,82.3],[83.8,86.6],[86.2,93.7]])
 };
@@ -58,4 +68,4 @@ export const DUNGEONS = [
   ["talandre", "Temple of Truth"],
   ["talandre", "Bercant Estate"],
   ["talandre", "Crimson Estate"]
-].map(([region, name], index) => ({ id: 101 + index, region, name }));
+].map(([region, name, locationImage], index) => ({ id: 101 + index, region, name, ...(locationImage ? { locationImage } : {}) }));

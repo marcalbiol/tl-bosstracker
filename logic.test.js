@@ -67,6 +67,12 @@ test("keeps normal estimates between 75 minutes and three hours", () => {
   });
 });
 
+test("drops the legacy 120 minute default back to 75 when the boss is unknown", () => {
+  assert.deepEqual(normalizeNormalRecord({ respawnAt: null, respawnMinutes: 120 }), {
+    kind: "normal", respawnAt: null, respawnMinutes: 75
+  });
+});
+
 test("normalizes a territory Elite record", () => {
   assert.deepEqual(normalizeEliteRecord("laslan", { respawnAt: 9_000, lastLocationId: 2 }), {
     id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2
@@ -122,6 +128,10 @@ test("does not overwrite an existing territory Elite during migration", () => {
 
 test("reports ready bosses and clamps their timer to zero", () => {
   assert.deepEqual(getStatus(5_000, 6_000), { state: "ready", ready: true, remaining: 0, elapsed: 1_000 });
+});
+
+test("expires ready bosses back to unknown after one hour", () => {
+  assert.deepEqual(getStatus(5_000, 3_605_000), { state: "unknown", ready: false, remaining: 0 });
 });
 
 test("reports bosses without a timestamp as unknown", () => {
@@ -212,6 +222,15 @@ test("returns every known notification with available records first", () => {
     { id: 6, respawnAt: 11_000 }
   ];
   assert.deepEqual(getAllNotifications(records, 5_000).map(({ id }) => id), [3, 4, 1, 5, 6]);
+});
+
+test("omits stale ready bosses from notifications once they become unknown", () => {
+  const now = 60 * 60_000 + 5_000;
+  const records = [
+    { id: 1, respawnAt: 1_000 },
+    { id: 2, respawnAt: now + 5_000 }
+  ];
+  assert.deepEqual(getAllNotifications(records, now).map(({ id }) => id), [2]);
 });
 
 test("alerts once when a boss enters the final ten minute window", () => {
