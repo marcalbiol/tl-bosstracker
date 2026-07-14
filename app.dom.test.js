@@ -206,6 +206,22 @@ test("manual dungeon times can be marked estimated in guest storage", async () =
   assert.equal(saved[101].estimated, true);
 });
 
+test("manual normal boss times can be marked estimated in guest storage", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+  app.document.querySelector('[data-tracker="normal"]').click();
+  app.document.querySelector("#editTime").click();
+  assert.equal(app.document.querySelector("#estimatedTimeLabel").hidden, false);
+  app.document.querySelector("#respawnInput").value = "2026-07-14T12:30";
+  app.document.querySelector("#estimatedTime").checked = true;
+  app.document.querySelector("#saveTime").click();
+  await tick();
+
+  const saved = JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"));
+  assert.equal(saved[1].estimated, true);
+});
+
 test("shows dungeon location photos only when configured and handles image failures", async () => {
   DUNGEONS[0].locationImage = "./assets/dungeons/syleus.png";
   try {

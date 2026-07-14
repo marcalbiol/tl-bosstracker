@@ -37,6 +37,6 @@ export function validateStateUpdate(value) {
     kind: "normal",
     respawnAt: value.respawnAt,
     respawnMinutes: dungeonId(value.id) ? 240 : clampNormalMinutes(value.respawnMinutes),
-    ...(dungeonId(value.id) && value.estimated === true ? { estimated: true } : {})
+    ...(value.estimated === true ? { estimated: true } : {})
   };
 }

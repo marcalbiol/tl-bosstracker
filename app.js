@@ -120,7 +120,7 @@ const canMutate = () => capabilities.canEdit && (sessionMode === "guest" || (sha
 const profileLabel = (profile) => profile?.inGameAlias ? `${profile.inGameAlias} · ${profile.displayName}` : profile?.displayName || "Guest";
 const inviteStorageKey = () => currentUser && activeSession ? `${inviteStoragePrefix}:${currentUser.id}:${activeSession.id}` : null;
 
-const normalPayload = ({ id, respawnAt, respawnMinutes, contentType, estimated }) => ({ id, kind: "normal", respawnAt, respawnMinutes, ...(contentType === "dungeon" && estimated === true ? { estimated: true } : {}) });
+const normalPayload = ({ id, respawnAt, respawnMinutes, estimated }) => ({ id, kind: "normal", respawnAt, respawnMinutes, ...(estimated === true ? { estimated: true } : {}) });
 const elitePayload = ({ id, region, respawnAt, lastLocationId, estimated }) => ({ id, kind: "elite", region, respawnAt, lastLocationId, ...(estimated === true ? { estimated: true } : {}) });
 const overlayPayload = ({ id, region, points }) => ({ id, kind: "overlay", region, points });
 const payloadFor = (record) => record.kind === "elite" ? elitePayload(record) : record.kind === "overlay" ? overlayPayload(record) : normalPayload(record);
@@ -1222,7 +1222,7 @@ function openTimeDialog(type) {
   elements.respawnInput.value = new Date(killedAt - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
   elements.timeDialogTitle.textContent = type === "elite" ? "Enter Elite kill time" : record.contentType === "dungeon" ? "Enter dungeon boss kill time" : "Enter normal boss kill time";
   elements.timeDialogText.textContent = type === "elite" ? "The fixed 4 hour Elite respawn will be calculated from this time." : record.contentType === "dungeon" ? "The fixed 4 hour dungeon respawn will be calculated from this time." : `The ${record.respawnMinutes} minute estimate will be calculated from this time.`;
-  const canEstimate = type === "elite" || record.contentType === "dungeon";
+  const canEstimate = true;
   elements.estimatedTimeLabel.hidden = !canEstimate;
   elements.estimatedTime.checked = canEstimate && record.estimated === true;
   timeTarget = { type, id: record.id };
@@ -1237,7 +1237,7 @@ $("#saveTime").addEventListener("click", async (event) => {
   const record = timeTarget.type === "elite" ? eliteTerritories.find(({ id }) => id === timeTarget.id) : normalBosses.find(({ id }) => id === timeTarget.id);
   const minutes = timeTarget.type === "elite" ? ELITE_RESPAWN_MINUTES : record.respawnMinutes;
   record.respawnAt = getRespawnAt(new Date(elements.respawnInput.value).getTime(), minutes);
-  if (timeTarget.type === "elite" || record.contentType === "dungeon") {
+  if (timeTarget.type === "elite" || timeTarget.type === "normal") {
     if (elements.estimatedTime.checked) record.estimated = true;
     else delete record.estimated;
   }
