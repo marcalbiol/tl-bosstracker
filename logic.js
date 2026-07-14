@@ -48,21 +48,25 @@ export const getRespawnAt = (killedAt, respawnMinutes) => killedAt + respawnMinu
 
 export function normalizeNormalRecord(value = {}, fixedMinutes = null) {
   const legacyDefaultMinutes = value?.respawnAt == null && Number(value?.respawnMinutes) === 120 ? NORMAL_DEFAULT_MINUTES : value?.respawnMinutes;
-  return {
+  const record = {
     kind: "normal",
     respawnAt: value.respawnAt ?? null,
     respawnMinutes: fixedMinutes ?? clampNormalMinutes(legacyDefaultMinutes)
   };
+  if (value.estimated === true) record.estimated = true;
+  return record;
 }
 
 export function normalizeEliteRecord(region, value = {}) {
-  return {
+  const record = {
     id: `elite:${region}`,
     kind: "elite",
     region,
     respawnAt: value.respawnAt ?? null,
     lastLocationId: value.lastLocationId ?? null
   };
+  if (value.estimated === true) record.estimated = true;
+  return record;
 }
 
 export function migrateLegacyElites(items, remote = {}) {
@@ -92,6 +96,7 @@ export function migrateLegacyElites(items, remote = {}) {
 
 export function resetRecord(record) {
   record.respawnAt = null;
+  delete record.estimated;
 }
 
 export function resetNormalRecords(records) {

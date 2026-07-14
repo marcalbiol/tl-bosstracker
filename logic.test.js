@@ -77,11 +77,17 @@ test("normalizes a territory Elite record", () => {
   assert.deepEqual(normalizeEliteRecord("laslan", { respawnAt: 9_000, lastLocationId: 2 }), {
     id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2
   });
+  assert.deepEqual(normalizeEliteRecord("laslan", { respawnAt: 9_000, lastLocationId: 2, estimated: true }), {
+    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2, estimated: true
+  });
 });
 
 test("keeps dungeon respawns fixed at four hours", () => {
   assert.deepEqual(normalizeNormalRecord({ respawnAt: 9_000, respawnMinutes: 150 }, 240), {
     kind: "normal", respawnAt: 9_000, respawnMinutes: 240
+  });
+  assert.deepEqual(normalizeNormalRecord({ respawnAt: 9_000, respawnMinutes: 150, estimated: true }, 240), {
+    kind: "normal", respawnAt: 9_000, respawnMinutes: 240, estimated: true
   });
 });
 

@@ -89,6 +89,7 @@
       </header>
 
       <main id="appShell" class="app-shell">
+        <section id="imminentSpawnDialog" class="imminent-spawn-dialog" role="status" aria-live="polite" hidden></section>
         <section class="map-viewport" id="mapViewport" aria-label="Boss map">
           <div id="mapSearch" class="map-search">
             <label for="locationSearch">Find a location</label>
@@ -289,6 +290,7 @@
         <p id="timeDialogText">The next appearance will be calculated from this time.</p>
         <label for="respawnInput">Defeated at</label>
         <input id="respawnInput" type="datetime-local" required />
+        <label id="estimatedTimeLabel" class="check-row" for="estimatedTime" hidden><input id="estimatedTime" type="checkbox" /> Estimated time</label>
         <div class="dialog-actions">
           <button value="cancel">Cancel</button>
           <button id="saveTime" value="default" class="dialog-primary">Save time</button>

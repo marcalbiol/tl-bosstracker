@@ -159,6 +159,25 @@ test("does not render legacy overlay points outside the replacement map crop", a
   assert.match(app.document.querySelector("#spawnOverlay .spawn-point").getAttribute("style"), /left:44\.5.*top:15\.6/);
 });
 
+test("editing spawn locations rerenders guest additions and removals", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+  app.document.querySelector('[data-tracker="normal"]').click();
+  const stage = app.document.querySelector("#mapStage");
+  stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 });
+  const before = app.document.querySelectorAll("#spawnOverlay .spawn-point").length;
+
+  app.document.querySelector("#editSpawnOverlay").click();
+  stage.dispatchEvent(Object.assign(new app.window.Event("click", { bubbles: true }), { clientX: 100, clientY: 50 }));
+  await tick();
+  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, before + 1);
+
+  app.document.querySelector("#spawnOverlay .spawn-point").dispatchEvent(new app.window.Event("click", { bubbles: true }));
+  await tick();
+  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, before);
+});
+
 test("shows 75 minutes instead of the old 120 minute default for unknown bosses", async () => {
   const storage = memoryStorage({
     "tl-boss-tracker-session-mode": "guest",
@@ -170,6 +189,21 @@ test("shows 75 minutes instead of the old 120 minute default for unknown bosses"
   assert.equal(app.document.querySelector("#authGate").hidden, true);
   app.document.querySelector('[data-tracker="normal"]').click();
   assert.equal(app.document.querySelector("#normalMinutes").value, "75");
+});
+
+test("manual dungeon times can be marked estimated in guest storage", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+  app.document.querySelector('[data-tracker="dungeon"]').click();
+  app.document.querySelector("#editTime").click();
+  app.document.querySelector("#respawnInput").value = "2026-07-14T12:30";
+  app.document.querySelector("#estimatedTime").checked = true;
+  app.document.querySelector("#saveTime").click();
+  await tick();
+
+  const saved = JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"));
+  assert.equal(saved[101].estimated, true);
 });
 
 test("shows dungeon location photos only when configured and handles image failures", async () => {
@@ -503,6 +537,24 @@ test("migrates and applies all alert scopes through the live select", async () =
   scope.value = "off";
   scope.dispatchEvent(new app.window.Event("change", { bubbles: true }));
   assert.equal(storage.getItem("tl-boss-tracker-alerts"), "off");
+});
+
+test("shows a persistent imminent spawn panel with time and location", async () => {
+  const storage = memoryStorage({
+    "tl-boss-tracker-session-mode": "guest",
+    "tl-boss-tracker-alerts": "all",
+    "tl-boss-tracker-guest-v1": JSON.stringify({
+      1: { id: 1, kind: "normal", respawnAt: Date.now() + 9 * 60_000, respawnMinutes: 75 }
+    })
+  });
+  const app = await mount({ storage, respond: async () => { throw new Error("Guest mode must not fetch"); } });
+  await app.module.appReady;
+  const panel = app.document.querySelector("#imminentSpawnDialog");
+
+  assert.equal(panel.hidden, false);
+  assert.match(panel.textContent, /Fonos Basin/);
+  assert.match(panel.textContent, /Laslan/);
+  assert.match(panel.textContent, /0[89]:/);
 });
 
 test("disables manual time saving while a shared refresh is in flight", async () => {

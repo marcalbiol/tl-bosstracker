@@ -111,9 +111,9 @@ const elements = {
   normalSelectionLabel: $("#normalSelectionLabel"), respawnTime: $("#respawnTime"), regionNav: $("#regionNav"),
   nextTitle: $("#nextTitle"), nextBosses: $("#nextBosses"), listTitle: $("#listTitle"), bossCount: $("#bossCount"), bossList: $("#bossList"),
   notificationToggle: $("#notificationToggle"), notificationPanel: $("#notificationPanel"), notificationCount: $("#notificationCount"), notificationList: $("#notificationList"),
-  spawnAlertScope: $("#spawnAlertScope"),
+  spawnAlertScope: $("#spawnAlertScope"), imminentSpawnDialog: $("#imminentSpawnDialog"),
   manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), aliasForm: $("#aliasForm"), aliasInput: $("#aliasInput"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), memberSessionName: $("#memberSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), helpToggle: $("#helpToggle"), helpDialog: $("#helpDialog"), helpStepTitle: $("#helpStepTitle"), helpProgress: $("#helpProgress"), helpBack: $("#helpBack"), helpNext: $("#helpNext"), helpClose: $("#helpClose"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
-  respawnInput: $("#respawnInput"), toast: $("#toast")
+  respawnInput: $("#respawnInput"), estimatedTime: $("#estimatedTime"), estimatedTimeLabel: $("#estimatedTimeLabel"), toast: $("#toast")
 };
 elements.locationOptions.innerHTML = ZONES.map(({ name }) => `<option value="${name}"></option>`).join("");
 const mutationControls = ["#killElite", "#editEliteTime", "#resetElite", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#restoreSpawnOverlay", "#saveTime"];
@@ -121,8 +121,8 @@ const canMutate = () => capabilities.canEdit && (sessionMode === "guest" || (sha
 const profileLabel = (profile) => profile?.inGameAlias ? `${profile.inGameAlias} · ${profile.displayName}` : profile?.displayName || "Guest";
 const inviteStorageKey = () => currentUser && activeSession ? `${inviteStoragePrefix}:${currentUser.id}:${activeSession.id}` : null;
 
-const normalPayload = ({ id, respawnAt, respawnMinutes }) => ({ id, kind: "normal", respawnAt, respawnMinutes });
-const elitePayload = ({ id, region, respawnAt, lastLocationId }) => ({ id, kind: "elite", region, respawnAt, lastLocationId });
+const normalPayload = ({ id, respawnAt, respawnMinutes, contentType, estimated }) => ({ id, kind: "normal", respawnAt, respawnMinutes, ...(contentType === "dungeon" && estimated === true ? { estimated: true } : {}) });
+const elitePayload = ({ id, region, respawnAt, lastLocationId, estimated }) => ({ id, kind: "elite", region, respawnAt, lastLocationId, ...(estimated === true ? { estimated: true } : {}) });
 const overlayPayload = ({ id, region, points }) => ({ id, kind: "overlay", region, points });
 const payloadFor = (record) => record.kind === "elite" ? elitePayload(record) : record.kind === "overlay" ? overlayPayload(record) : normalPayload(record);
 
@@ -189,6 +189,11 @@ function recordLabel(record) {
   return record.kind === "elite" ? `${REGIONS[record.region].label} Elite` : record.name;
 }
 
+function recordLocation(record) {
+  if (record.kind === "elite") return ZONES.find(({ id }) => id === record.lastLocationId)?.name ?? REGIONS[record.region].label;
+  return record.contentType === "dungeon" ? `${REGIONS[record.region].label} dungeon` : REGIONS[record.region].label;
+}
+
 function renderSpawnAlertScope() {
   elements.spawnAlertScope.value = alertPreference;
 }
@@ -233,12 +238,21 @@ function checkSpawnAlerts(now = Date.now()) {
   }
 }
 
+function renderImminentSpawnDialog(now = Date.now()) {
+  const records = alertPreference === "off" || !authorized ? [] : getImminentAlerts(filterAlertRecords([...eliteTerritories, ...normalBosses], alertPreference), new Set(), now);
+  elements.imminentSpawnDialog.hidden = records.length === 0;
+  elements.imminentSpawnDialog.innerHTML = records.length ? `<p>Spawning soon</p>` + records.slice(0, 3).map((record) =>
+    `<article><strong>${recordLabel(record)}</strong><span>${recordLocation(record)}</span><time>${formatDuration(record.respawnAt - now)}</time></article>`
+  ).join("") : "";
+}
+
 function stopTracker() {
   authorized = false;
   clearInterval(renderTimer);
   clearInterval(pollTimer);
   initialized = false;
   elements.appRoot.hidden = true;
+  elements.imminentSpawnDialog.hidden = true;
   [elements.sessionPanel, elements.historyPanel, elements.helpDialog, elements.timeDialog, elements.inviteDialog, elements.dungeonLocationDialog].forEach((dialog) => {
     if (dialog.open) dialog.close();
   });
@@ -329,6 +343,7 @@ async function persist(record) {
   }
   if (sessionMode === "guest") {
     persistLocal();
+    render();
     return true;
   }
   const payload = payloadFor(record);
@@ -536,7 +551,7 @@ function renderElite(now) {
   elements.eliteCards.innerHTML = eliteTerritories.map((elite) => {
     const status = getStatus(elite.respawnAt, now);
     const lastLocation = ZONES.find(({ id }) => id === elite.lastLocationId)?.name ?? "No location recorded";
-    return `<button class="elite-card ${status.state}${elite.region === regionFilter ? " is-active" : ""}" data-region="${elite.region}"><header><h3>${REGIONS[elite.region].label}</h3><span class="elite-state">${statusLabel(status)}</span></header><time>${statusTime(status)}</time><small>${lastLocation}</small></button>`;
+    return `<button class="elite-card ${status.state}${elite.region === regionFilter ? " is-active" : ""}" data-region="${elite.region}"><header><h3>${REGIONS[elite.region].label}</h3><span class="elite-state">${elite.estimated ? "Estimated" : statusLabel(status)}</span></header><time>${statusTime(status)}</time><small>${lastLocation}</small></button>`;
   }).join("");
 
   const elite = selectedElite();
@@ -545,7 +560,7 @@ function renderElite(now) {
   elements.eliteStatus.textContent = statusLabel(status);
   elements.eliteStatus.className = `status ${status.state}`;
   elements.eliteCountdown.textContent = statusTime(status);
-  elements.eliteRespawnTime.textContent = status.state === "unknown" ? "No kill time recorded" : status.ready ? `Spawned ${formatDuration(status.elapsed)} ago — may already be defeated` : `Expected at ${formatClock(elite.respawnAt)}`;
+  elements.eliteRespawnTime.textContent = status.state === "unknown" ? "No kill time recorded" : status.ready ? `Spawned ${formatDuration(status.elapsed)} ago — may already be defeated` : `${elite.estimated ? "Estimated" : "Expected"} at ${formatClock(elite.respawnAt)}`;
   const options = ZONES.filter(({ region }) => region === regionFilter);
   elements.eliteLocation.innerHTML = `<option value="">Choose a boss location</option>` + options.map(({ id, name }) => `<option value="${id}">${name}</option>`).join("");
   elements.eliteLocation.value = elite.lastLocationId ?? "";
@@ -558,7 +573,7 @@ function renderDungeonBoard(now) {
   const cards = visibleNormalBosses(now);
   elements.dungeonBoard.innerHTML = `<header><div><p class="eyebrow">Confirmed 4 hour cycle</p><h2>Dungeons</h2></div><span>${cards.length} shown</span></header><div class="dungeon-grid">` + cards.map((boss) => {
     const status = getStatus(boss.respawnAt, now);
-    const stateText = status.state === "unknown" ? "Unknown" : status.ready ? `Available for ${formatDuration(status.elapsed)}` : formatDuration(status.remaining);
+    const stateText = status.state === "unknown" ? "Unknown" : status.ready ? `Available for ${formatDuration(status.elapsed)}` : `${boss.estimated ? "~" : ""}${formatDuration(status.remaining)}`;
     const photo = boss.locationImage ? `<span class="dungeon-photo-wrap"><button type="button" class="dungeon-photo" data-photo-id="${boss.id}" aria-label="View ${boss.name} location photo">⌖</button><span class="dungeon-photo-preview" role="tooltip"><img src="${new URL(boss.locationImage, import.meta.url).href}" alt="${boss.name} location preview"></span></span>` : "";
     return `<article class="dungeon-card ${status.state}${boss.id === selectedNormalId ? " is-selected" : ""}"><button type="button" data-id="${boss.id}" class="dungeon-select"><small>${REGIONS[boss.region].label} · Dungeon</small><strong>${boss.name}</strong><time>${stateText}</time></button>${photo}</article>`;
   }).join("") + "</div>";
@@ -580,7 +595,7 @@ function renderNormal(now) {
   elements.countdown.textContent = statusTime(status);
   if (document.activeElement !== elements.normalMinutes) elements.normalMinutes.value = boss.respawnMinutes;
   elements.normalMinutes.disabled = boss.contentType === "dungeon" || !canMutate();
-  elements.respawnTime.textContent = status.state === "unknown" ? "No kill time recorded" : status.ready ? `Spawned ${formatDuration(status.elapsed)} ago — may already be defeated` : `Estimated at ${formatClock(boss.respawnAt)}`;
+  elements.respawnTime.textContent = status.state === "unknown" ? "No kill time recorded" : status.ready ? `Spawned ${formatDuration(status.elapsed)} ago — may already be defeated` : `${boss.estimated || boss.contentType !== "dungeon" ? "Estimated" : "Expected"} at ${formatClock(boss.respawnAt)}`;
   elements.listTitle.textContent = contentMode === "zone" ? "Boss locations" : "Dungeons";
 
   const visible = visibleNormalBosses(now);
@@ -620,8 +635,10 @@ function render(now = Date.now()) {
   document.querySelectorAll(".region-button").forEach((button) => button.classList.toggle("is-active", button.dataset.region === regionFilter));
   if (trackerMode === "elite") renderElite(now);
   else renderNormal(now);
+  renderSpawnOverlay();
   renderNotifications(now);
   renderSpawnAlertScope();
+  renderImminentSpawnDialog(now);
   mutationControls.forEach((selector) => {
     const control = $(selector);
     if (control && selector !== "#normalMinutes" && selector !== "#eliteLocation") control.disabled = !canMutate();
@@ -1117,6 +1134,7 @@ $("#killElite").addEventListener("click", async () => {
   }
   if (elite.respawnAt !== null && !confirm(`Restart the ${REGIONS[elite.region].label} Elite timer from now?`)) return;
   elite.respawnAt = getRespawnAt(Date.now(), ELITE_RESPAWN_MINUTES);
+  delete elite.estimated;
   if (await persist(elite)) notify(`${REGIONS[elite.region].label} Elite: confirmed 4 hour timer started`);
 });
 
@@ -1124,6 +1142,7 @@ $("#killBoss").addEventListener("click", async () => {
   const boss = selectedBoss();
   if (boss.respawnAt !== null && !confirm(`Restart the ${boss.name} estimate from now?`)) return;
   boss.respawnAt = getRespawnAt(Date.now(), boss.respawnMinutes);
+  delete boss.estimated;
   if (await persist(boss)) notify(`${boss.name}: ${boss.respawnMinutes} minute estimate started`);
 });
 
@@ -1193,6 +1212,9 @@ function openTimeDialog(type) {
   elements.respawnInput.value = new Date(killedAt - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
   elements.timeDialogTitle.textContent = type === "elite" ? "Enter Elite kill time" : record.contentType === "dungeon" ? "Enter dungeon boss kill time" : "Enter normal boss kill time";
   elements.timeDialogText.textContent = type === "elite" ? "The fixed 4 hour Elite respawn will be calculated from this time." : record.contentType === "dungeon" ? "The fixed 4 hour dungeon respawn will be calculated from this time." : `The ${record.respawnMinutes} minute estimate will be calculated from this time.`;
+  const canEstimate = type === "elite" || record.contentType === "dungeon";
+  elements.estimatedTimeLabel.hidden = !canEstimate;
+  elements.estimatedTime.checked = canEstimate && record.estimated === true;
   timeTarget = { type, id: record.id };
   elements.timeDialog.showModal();
 }
@@ -1205,6 +1227,10 @@ $("#saveTime").addEventListener("click", async (event) => {
   const record = timeTarget.type === "elite" ? eliteTerritories.find(({ id }) => id === timeTarget.id) : normalBosses.find(({ id }) => id === timeTarget.id);
   const minutes = timeTarget.type === "elite" ? ELITE_RESPAWN_MINUTES : record.respawnMinutes;
   record.respawnAt = getRespawnAt(new Date(elements.respawnInput.value).getTime(), minutes);
+  if (timeTarget.type === "elite" || record.contentType === "dungeon") {
+    if (elements.estimatedTime.checked) record.estimated = true;
+    else delete record.estimated;
+  }
   if (await persist(record)) {
     elements.timeDialog.close();
     notify("Kill time saved");

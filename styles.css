@@ -117,6 +117,13 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .notification-record strong, .notification-record small { display: block; }
 .notification-record small { color: var(--muted); }
 .notification-record time { color: var(--amber); font: 600 15px var(--utility); font-variant-numeric: tabular-nums; }
+.imminent-spawn-dialog { position: fixed; right: 18px; bottom: 18px; z-index: 45; width: min(330px, calc(100vw - 36px)); padding: 13px; border: 1px solid var(--brass); background: #10131fee; box-shadow: 0 14px 45px #000d; }
+.imminent-spawn-dialog p { margin: 0 0 9px; color: var(--brass); font: 600 10px var(--utility); text-transform: uppercase; }
+.imminent-spawn-dialog article { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; align-items: center; padding-top: 8px; border-top: 1px solid #3b3440; }
+.imminent-spawn-dialog article:first-of-type { padding-top: 0; border-top: 0; }
+.imminent-spawn-dialog strong, .imminent-spawn-dialog span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imminent-spawn-dialog span { color: var(--muted); font-size: 12px; }
+.imminent-spawn-dialog time { grid-row: 1 / span 2; grid-column: 2; color: var(--amber); font: 700 18px var(--utility); font-variant-numeric: tabular-nums; }
 
 .app-shell { height: calc(100vh - 92px); display: grid; grid-template-columns: minmax(560px, 1.55fr) minmax(560px, .95fr); }
 .app-footer { height: 26px; display: grid; place-items: center; border-top: 1px solid #4e402d; background: #090b11; color: #8f877a; font: 500 11px var(--utility); letter-spacing: .12em; text-transform: uppercase; }
@@ -310,6 +317,7 @@ button:disabled, select:disabled, input:disabled { opacity: .45; cursor: not-all
 .dialog-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 20px; }
 .dialog-actions button { padding: 9px 14px; border: 1px solid #554831; background: transparent; }
 .dialog-actions .dialog-primary { border-color: var(--brass); background: #644a26; }
+.check-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .toast { position: fixed; left: 50%; bottom: 22px; z-index: 50; padding: 11px 17px; border: 1px solid var(--brass); background: #0c0f17; opacity: 0; transform: translate(-50%, 12px); pointer-events: none; transition: .2s; }
 .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
 
