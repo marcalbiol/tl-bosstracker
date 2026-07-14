@@ -102,6 +102,25 @@ npx wrangler dev
 
 Wrangler normally serves the complete application at `http://localhost:8787`.
 
+## Development workflow
+
+Use the `dev` branch for day-to-day changes so `master` stays aligned with production.
+
+```bash
+git switch dev
+npm install
+npm run dev:setup
+npm run dev
+```
+
+Before merging `dev` back into `master` for a production rollout, run:
+
+```bash
+npm run verify
+```
+
+`npm run dev:setup` reapplies local D1 migrations and runs `PRAGMA foreign_key_check;` so your local database is ready before opening Wrangler. `npm run verify` bundles the required pre-production checks into one command: test suite plus `wrangler deploy --dry-run`.
+
 ## Tests and packaging
 
 ```bash
