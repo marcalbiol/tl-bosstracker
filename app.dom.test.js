@@ -304,14 +304,12 @@ test("an authenticated OAuth return resolves an invite before restoring guest mo
   assert.equal(storage.getItem("tl-boss-tracker-session-mode"), null);
 });
 
-test("an invite confirms replacing a non-owned current session", async () => {
+test("an invite replaces the current session without a second confirmation", async () => {
   let switched = false;
   const app = await mount({ url: "http://localhost:8787/?join=target-code", respond: async (path, options = {}) => {
     if (path === "/api/me") return json(active("reader", "member", switched ? "target" : "current"));
     if (path === "/api/state") return json({});
     if (path === "/api/session/join") {
-      const body = JSON.parse(options.body);
-      if (!body.replaceCurrent) return json({ error: "Session switch confirmation required", code: "SESSION_SWITCH_REQUIRED", currentSession: { id: "current", name: "Current" }, targetSession: { id: "target", name: "Target" } }, 409);
       switched = true;
       return json({});
     }
@@ -322,10 +320,8 @@ test("an invite confirms replacing a non-owned current session", async () => {
   assert.equal(app.document.querySelector("#inviteDialog").open, true);
   app.document.querySelector("#confirmInviteJoin").click();
   await settle();
-  assert.match(app.document.querySelector("#inviteDialog").textContent, /Current.*Target/s);
-  app.document.querySelector("#confirmInviteJoin").click();
-  await settle();
-  assert.equal(JSON.parse(app.requests.filter(({ path }) => path === "/api/session/join").at(-1).options.body).replaceCurrent, true);
+  assert.equal(JSON.parse(app.requests.filter(({ path }) => path === "/api/session/join").at(-1).options.body).code, "target-code");
+  assert.equal(app.requests.filter(({ path }) => path === "/api/session/join").length, 1);
   assert.equal(app.document.querySelector("#sessionLabel").textContent, "Indomitable");
 });
 

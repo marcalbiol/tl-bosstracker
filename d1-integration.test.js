@@ -140,7 +140,7 @@ test("invites expire after 24 hours and rotation invalidates the previous code",
   assert.equal((await worker.fetch(apiRequest("/api/session/join", memberToken, { method: "POST", body: { code: new URL(second.url).searchParams.get("join") } }), env(db))).status, 200);
 });
 
-test("members switch sessions atomically while owners are never deleted by an invite", async (t) => {
+test("invites overwrite current Discord sessions", async (t) => {
   const db = await harness(t);
   const ownerToken = await user(db, "100");
   const memberToken = await user(db, "200");
@@ -150,17 +150,14 @@ test("members switch sessions atomically while owners are never deleted by an in
   await session(db, { id: "s2", owner: "300", invite: "target" });
 
   let response = await worker.fetch(apiRequest("/api/session/join", memberToken, { method: "POST", body: { code: "target" } }), env(db));
-  assert.equal(response.status, 409);
-  assert.equal((await response.json()).code, "SESSION_SWITCH_REQUIRED");
-  response = await worker.fetch(apiRequest("/api/session/join", memberToken, { method: "POST", body: { code: "target", replaceCurrent: true } }), env(db));
   assert.equal(response.status, 200);
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_members WHERE user_id='200' AND session_id='s2'"), 1);
   assert.equal((await worker.fetch(apiRequest("/api/session/join", memberToken, { method: "POST", body: { code: "target" } }), env(db))).status, 200);
 
-  response = await worker.fetch(apiRequest("/api/session/join", ownerToken, { method: "POST", body: { code: "target", replaceCurrent: true } }), env(db));
-  assert.equal(response.status, 409);
-  assert.equal((await response.json()).code, "OWNED_SESSION_BLOCKS_SWITCH");
-  assert.equal(await scalar(db, "SELECT count(*) AS value FROM boss_sessions WHERE id='s1'"), 1);
+  response = await worker.fetch(apiRequest("/api/session/join", ownerToken, { method: "POST", body: { code: "target" } }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_members WHERE user_id='100' AND session_id='s2'"), 1);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM boss_sessions WHERE id='s1'"), 0);
 });
 
 test("a stale writer cannot mutate or audit after demotion", async (t) => {
@@ -222,7 +219,7 @@ test("a losing concurrent switch leaves no stale audit or activity writes", asyn
   await db.prepare("INSERT INTO session_members (user_id,session_id,can_write,joined_at) VALUES ('200','s1',0,1)").run();
 
   const guarded = raceDb(db, (real) => real.prepare("UPDATE session_members SET session_id='s2' WHERE user_id='200'").run());
-  const response = await worker.fetch(apiRequest("/api/session/join", token, { method: "POST", body: { code: "target", replaceCurrent: true } }), env(guarded));
+  const response = await worker.fetch(apiRequest("/api/session/join", token, { method: "POST", body: { code: "target" } }), env(guarded));
   assert.equal(response.status, 404);
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_audit_log"), 0);
   assert.equal(await scalar(db, "SELECT last_write_at AS value FROM boss_sessions WHERE id='s1'"), 1_000);
