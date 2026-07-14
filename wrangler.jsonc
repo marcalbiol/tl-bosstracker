@@ -6,8 +6,14 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "vars": {
-    "APP_ORIGIN": "https://tnl-bosstracker.mvrk-dev.workers.dev"
+    "APP_ORIGIN": "https://tnlbosstracker.com"
   },
+  "routes": [
+    {
+      "pattern": "tnlbosstracker.com",
+      "custom_domain": true
+    }
+  ],
   "triggers": {
     "crons": ["0 0 * * *"]
   },
