@@ -84,63 +84,16 @@ test("boots through an awaitable hook and keeps guest mutations local", async ()
   assert.ok(JSON.parse(app.storage.getItem("tl-boss-tracker-guest-v1"))[1].respawnAt > Date.now());
 });
 
-test("searches every region, focuses the matching marker, and never writes state", async () => {
+test("recovers from a failed map image", async () => {
   const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
   await app.module.appReady;
   app.document.querySelector("#guestLogin").click();
   await tick();
-
-  const requestCount = app.requests.length;
-  const search = app.document.querySelector("#locationSearch");
-  search.value = "Moonlight Desert";
-  const enter = new app.window.Event("keydown", { bubbles: true, cancelable: true });
-  Object.defineProperty(enter, "key", { value: "Enter" });
-  search.dispatchEvent(enter);
-
-  assert.equal(app.requests.length, requestCount);
-  assert.equal(app.document.querySelector('.region-button[data-region="stonegard"]').classList.contains("is-active"), true);
-  assert.equal(app.document.querySelector('#bossList [data-id="16"]').classList.contains("is-selected"), true);
-  assert.match(app.document.querySelector('#markers [data-id="16"]').getAttribute("style"), /left:37\.7.*top:50\.3/);
-  assert.match(app.document.querySelector("#mapStage").style.transform, /scale\(1\.75\)/);
-  assert.match(app.document.querySelector('#markers [data-id="16"]').dataset.tooltip, /Moonlight Desert.*Unknown/);
-});
-
-test("reports unmatched searches and recovers from a failed map image", async () => {
-  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
-  await app.module.appReady;
-  app.document.querySelector("#guestLogin").click();
-  await tick();
-
-  const search = app.document.querySelector("#locationSearch");
-  search.value = "Missing place";
-  search.dispatchEvent(new app.window.Event("change", { bubbles: true }));
-  assert.equal(app.document.querySelector("#mapMessage").textContent, "Location not found.");
 
   app.document.querySelector("#mapImage").dispatchEvent(new app.window.Event("error"));
   assert.equal(app.document.querySelector("#mapError").hidden, false);
   app.document.querySelector("#mapImage").dispatchEvent(new app.window.Event("load"));
   assert.equal(app.document.querySelector("#mapError").hidden, true);
-});
-
-test("clearing the zone search resets the input and map view", async () => {
-  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
-  await app.module.appReady;
-  app.document.querySelector("#guestLogin").click();
-  await tick();
-
-  const search = app.document.querySelector("#locationSearch");
-  search.value = "Moonlight Desert";
-  const enter = new app.window.Event("keydown", { bubbles: true, cancelable: true });
-  Object.defineProperty(enter, "key", { value: "Enter" });
-  search.dispatchEvent(enter);
-  assert.match(app.document.querySelector("#mapStage").style.transform, /scale\(1\.75\)/);
-
-  search.value = "";
-  search.dispatchEvent(new app.window.Event("search", { bubbles: true }));
-
-  assert.equal(search.value, "");
-  assert.equal(app.document.querySelector("#mapMessage").textContent, "");
-  assert.match(app.document.querySelector("#mapStage").style.transform, /scale\(1\)/);
 });
 
 test("does not render legacy overlay points outside the replacement map crop", async () => {
@@ -159,23 +112,52 @@ test("does not render legacy overlay points outside the replacement map crop", a
   assert.match(app.document.querySelector("#spawnOverlay .spawn-point").getAttribute("style"), /left:44\.5.*top:15\.6/);
 });
 
-test("editing spawn locations rerenders guest additions and removals", async () => {
+test("spawn locations start empty for guests and persist across reloads", async () => {
   const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
   const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
   await app.module.appReady;
   app.document.querySelector('[data-tracker="normal"]').click();
   const stage = app.document.querySelector("#mapStage");
   stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 });
-  const before = app.document.querySelectorAll("#spawnOverlay .spawn-point").length;
+  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, 0);
 
   app.document.querySelector("#editSpawnOverlay").click();
   stage.dispatchEvent(Object.assign(new app.window.Event("click", { bubbles: true }), { clientX: 100, clientY: 50 }));
   await tick();
-  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, before + 1);
+  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, 1);
 
-  app.document.querySelector("#spawnOverlay .spawn-point").dispatchEvent(new app.window.Event("click", { bubbles: true }));
+  const reloaded = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await reloaded.module.appReady;
+  reloaded.document.querySelector('[data-tracker="normal"]').click();
+  assert.equal(reloaded.document.querySelectorAll("#spawnOverlay .spawn-point").length, 1);
+
+  reloaded.document.querySelector("#editSpawnOverlay").click();
+  reloaded.document.querySelector("#spawnOverlay .spawn-point").dispatchEvent(new reloaded.window.Event("click", { bubbles: true }));
   await tick();
-  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, before);
+  assert.equal(reloaded.document.querySelectorAll("#spawnOverlay .spawn-point").length, 0);
+});
+
+test("shared sessions redraw saved spawn locations from session state", async () => {
+  const app = await mount({ respond: async (path, options = {}) => {
+    if (path === "/api/me") return json(active("writer"));
+    if (path === "/api/state" && !options.method) {
+      return json({
+        "overlay:laslan": {
+          id: "overlay:laslan",
+          kind: "overlay",
+          region: "laslan",
+          points: [{ x: 50, y: 50 }]
+        }
+      });
+    }
+    throw new Error(`Unexpected shared-overlay request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+  app.document.querySelector('[data-tracker="normal"]').click();
+
+  const points = app.document.querySelectorAll("#spawnOverlay .spawn-point");
+  assert.equal(points.length, 1);
+  assert.match(points[0].getAttribute("style"), /left:57\.28.*top:53\.53/);
 });
 
 test("shows 75 minutes instead of the old 120 minute default for unknown bosses", async () => {
@@ -191,6 +173,56 @@ test("shows 75 minutes instead of the old 120 minute default for unknown bosses"
   assert.equal(app.document.querySelector("#normalMinutes").value, "75");
 });
 
+test("elite territories use editable respawn minutes, with Laslan defaulting to 240", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#eliteMinutes").value, "240");
+  app.document.querySelector("#eliteLocation").value = "2";
+  app.document.querySelector("#eliteLocation").dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  await tick();
+  app.document.querySelector("#killElite").click();
+  await tick();
+
+  const laslanSaved = JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"));
+  assert.equal(laslanSaved["elite:laslan"].respawnMinutes, 240);
+  assert.ok(Math.abs(laslanSaved["elite:laslan"].respawnAt - (Date.now() + 240 * 60_000)) < 5_000);
+
+  app.document.querySelector('.region-button[data-region="talandre"]').click();
+  app.document.querySelector("#eliteMinutes").value = "315";
+  app.document.querySelector("#eliteMinutes").dispatchEvent(new app.window.Event("input", { bubbles: true }));
+  app.document.querySelector("#eliteMinutes").dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  await tick();
+  app.document.querySelector("#eliteLocation").value = "20";
+  app.document.querySelector("#eliteLocation").dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  await tick();
+  app.document.querySelector("#killElite").click();
+  await tick();
+
+  const talandreSaved = JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"));
+  assert.equal(talandreSaved["elite:talandre"].respawnMinutes, 315);
+  assert.ok(Math.abs(talandreSaved["elite:talandre"].respawnAt - (Date.now() + 315 * 60_000)) < 5_000);
+});
+
+test("elite bosses can be marked as estimated with an expected location", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+
+  app.document.querySelector("#eliteLocation").value = "2";
+  app.document.querySelector("#eliteLocation").dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  await tick();
+  app.document.querySelector("#estimateElite").click();
+  await tick();
+
+  const saved = JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"));
+  assert.equal(saved["elite:laslan"].estimated, true);
+  assert.equal(saved["elite:laslan"].lastLocationId, 2);
+  assert.equal(app.document.querySelector("#eliteRespawnTime").textContent.startsWith("Estimated at"), true);
+  assert.ok(Math.abs(saved["elite:laslan"].respawnAt - (Date.now() + 240 * 60_000)) < 5_000);
+});
+
 test("manual dungeon times can be marked estimated in guest storage", async () => {
   const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
   const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
@@ -204,6 +236,23 @@ test("manual dungeon times can be marked estimated in guest storage", async () =
 
   const saved = JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"));
   assert.equal(saved[101].estimated, true);
+});
+
+test("shows the dungeon respawn rule only for Syleus", async () => {
+  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+  app.document.querySelector("#guestLogin").click();
+  await tick();
+  app.document.querySelector('[data-tracker="dungeon"]').click();
+
+  const rule = app.document.querySelector("#timerRule");
+  assert.equal(app.document.querySelector("#bossName").textContent, "Syleus");
+  assert.equal(rule.hidden, false);
+  assert.equal(rule.textContent, "Confirmed 4 hour respawn between bosses");
+
+  app.document.querySelector('#dungeonBoard [data-id="102"]').click();
+  assert.equal(app.document.querySelector("#bossName").textContent, "Shadow Crypt");
+  assert.equal(rule.hidden, true);
 });
 
 test("manual normal boss times can be marked estimated in guest storage", async () => {

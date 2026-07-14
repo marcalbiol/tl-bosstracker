@@ -5,6 +5,7 @@ import {
   NORMAL_DEFAULT_MINUTES,
   SHARED_STATE_POLL_MS,
   canRefresh,
+  clampEliteMinutes,
   clampNormalMinutes,
   clampZoom,
   createRequestGate,
@@ -44,6 +45,7 @@ const saved = sessionMode === "guest" ? readStorage(guestStorageKey) : {};
 const legacySaved = readStorage(legacyStorageKey);
 let spawnOverlayVisible = localStorage.getItem(overlayPreferenceKey) !== "off";
 const normalizedBossRecord = (boss, value) => normalizeNormalRecord(value, boss.contentType === "dungeon" ? DUNGEON_RESPAWN_MINUTES : null);
+const confirmedEliteRegions = new Set(["laslan", "stonegard"]);
 const normalizeOverlayRecord = (region, value) => ({
   id: `overlay:${region}`,
   kind: "overlay",
@@ -103,25 +105,24 @@ const $ = (selector) => document.querySelector(selector);
 const elements = {
   authGate: $("#authGate"), discordLogin: $("#discordLogin"), guestLogin: $("#guestLogin"), authError: $("#authError"), sessionSetup: $("#sessionSetup"), setupAvatar: $("#setupAvatar"), setupUser: $("#setupUser"), setupError: $("#setupError"), createSession: $("#createSession"), joinForm: $("#joinForm"), joinCode: $("#joinCode"), setupLogout: $("#setupLogout"), inviteDialog: $("#inviteDialog"), inviteDialogText: $("#inviteDialogText"), confirmInviteJoin: $("#confirmInviteJoin"), cancelInviteJoin: $("#cancelInviteJoin"), appRoot: $("#appRoot"),
   markers: $("#markers"), spawnOverlay: $("#spawnOverlay"), toggleSpawnOverlay: $("#toggleSpawnOverlay"), editSpawnOverlay: $("#editSpawnOverlay"), restoreSpawnOverlay: $("#restoreSpawnOverlay"), overlayEditor: $("#overlayEditor"), mapImage: $("#mapImage"), mapStage: $("#mapStage"), mapViewport: $("#mapViewport"),
-  dungeonBoard: $("#dungeonBoard"), dungeonLocationDialog: $("#dungeonLocationDialog"), dungeonLocationTitle: $("#dungeonLocationTitle"), dungeonLocationImage: $("#dungeonLocationImage"), dungeonLocationError: $("#dungeonLocationError"), zoomControls: $("#zoomControls"), mapLegend: $("#mapLegend"), locationSearch: $("#locationSearch"), locationOptions: $("#locationOptions"), mapSearch: $("#mapSearch"), mapMessage: $("#mapMessage"), mapError: $("#mapError"),
+  dungeonBoard: $("#dungeonBoard"), dungeonLocationDialog: $("#dungeonLocationDialog"), dungeonLocationTitle: $("#dungeonLocationTitle"), dungeonLocationImage: $("#dungeonLocationImage"), dungeonLocationError: $("#dungeonLocationError"), zoomControls: $("#zoomControls"), mapLegend: $("#mapLegend"), mapError: $("#mapError"),
   eliteView: $("#eliteView"), normalView: $("#normalView"), eliteCards: $("#eliteCards"), eliteName: $("#eliteName"),
-  eliteStatus: $("#eliteStatus"), eliteCountdown: $("#eliteCountdown"), eliteLocation: $("#eliteLocation"), eliteRespawnTime: $("#eliteRespawnTime"),
+  eliteStatus: $("#eliteStatus"), eliteCountdown: $("#eliteCountdown"), eliteRuleBadge: $("#eliteRuleBadge"), eliteRuleText: $("#eliteRuleText"), eliteMinutes: $("#eliteMinutes"), eliteLocation: $("#eliteLocation"), eliteRespawnTime: $("#eliteRespawnTime"),
   bossName: $("#bossName"), bossStatus: $("#bossStatus"), countdown: $("#countdown"), normalMinutes: $("#normalMinutes"),
-  normalSelectionLabel: $("#normalSelectionLabel"), respawnTime: $("#respawnTime"), regionNav: $("#regionNav"),
+  normalSelectionLabel: $("#normalSelectionLabel"), timerRule: $("#timerRule"), respawnTime: $("#respawnTime"), regionNav: $("#regionNav"),
   nextTitle: $("#nextTitle"), nextBosses: $("#nextBosses"), listTitle: $("#listTitle"), bossCount: $("#bossCount"), bossList: $("#bossList"),
   notificationToggle: $("#notificationToggle"), notificationPanel: $("#notificationPanel"), notificationCount: $("#notificationCount"), notificationList: $("#notificationList"),
   spawnAlertScope: $("#spawnAlertScope"), imminentSpawnDialog: $("#imminentSpawnDialog"),
   manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), aliasForm: $("#aliasForm"), aliasInput: $("#aliasInput"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), membersPanel: $("#membersPanel"), memberSessionName: $("#memberSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), helpToggle: $("#helpToggle"), helpDialog: $("#helpDialog"), helpStepTitle: $("#helpStepTitle"), helpProgress: $("#helpProgress"), helpBack: $("#helpBack"), helpNext: $("#helpNext"), helpClose: $("#helpClose"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
   respawnInput: $("#respawnInput"), estimatedTime: $("#estimatedTime"), estimatedTimeLabel: $("#estimatedTimeLabel"), toast: $("#toast")
 };
-elements.locationOptions.innerHTML = ZONES.map(({ name }) => `<option value="${name}"></option>`).join("");
-const mutationControls = ["#killElite", "#editEliteTime", "#resetElite", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#restoreSpawnOverlay", "#saveTime"];
+const mutationControls = ["#killElite", "#estimateElite", "#editEliteTime", "#resetElite", "#eliteMinutes", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#restoreSpawnOverlay", "#saveTime"];
 const canMutate = () => capabilities.canEdit && (sessionMode === "guest" || (sharedStateReady && !sharedStateBusy));
 const profileLabel = (profile) => profile?.inGameAlias ? `${profile.inGameAlias} · ${profile.displayName}` : profile?.displayName || "Guest";
 const inviteStorageKey = () => currentUser && activeSession ? `${inviteStoragePrefix}:${currentUser.id}:${activeSession.id}` : null;
 
 const normalPayload = ({ id, respawnAt, respawnMinutes, estimated }) => ({ id, kind: "normal", respawnAt, respawnMinutes, ...(estimated === true ? { estimated: true } : {}) });
-const elitePayload = ({ id, region, respawnAt, lastLocationId, estimated }) => ({ id, kind: "elite", region, respawnAt, lastLocationId, ...(estimated === true ? { estimated: true } : {}) });
+const elitePayload = ({ id, region, respawnAt, lastLocationId, respawnMinutes, estimated }) => ({ id, kind: "elite", region, respawnAt, lastLocationId, respawnMinutes, ...(estimated === true ? { estimated: true } : {}) });
 const overlayPayload = ({ id, region, points }) => ({ id, kind: "overlay", region, points });
 const payloadFor = (record) => record.kind === "elite" ? elitePayload(record) : record.kind === "overlay" ? overlayPayload(record) : normalPayload(record);
 
@@ -199,6 +200,21 @@ function recordLabel(record) {
 function recordLocation(record) {
   if (record.kind === "elite") return ZONES.find(({ id }) => id === record.lastLocationId)?.name ?? REGIONS[record.region].label;
   return record.contentType === "dungeon" ? `${REGIONS[record.region].label} dungeon` : REGIONS[record.region].label;
+}
+
+function eliteIsEstimated(elite) {
+  return elite.estimated === true || !confirmedEliteRegions.has(elite.region) || elite.respawnMinutes !== ELITE_RESPAWN_MINUTES;
+}
+
+function eliteRuleCopy(elite) {
+  if (confirmedEliteRegions.has(elite.region)) {
+    return elite.respawnMinutes === ELITE_RESPAWN_MINUTES
+      ? { badge: "Confirmed", text: "4 hour respawn after defeat" }
+      : { badge: "Override", text: `${elite.respawnMinutes} minute override for this territory` };
+  }
+  return elite.respawnMinutes === ELITE_RESPAWN_MINUTES
+    ? { badge: "Default", text: "4 hour starting estimate until your group confirms a timer" }
+    : { badge: "Estimate", text: `${elite.respawnMinutes} minute estimate set by your group` };
 }
 
 function renderSpawnAlertScope() {
@@ -480,7 +496,6 @@ function setMapSurface() {
   elements.zoomControls.hidden = showDungeons;
   elements.overlayEditor.hidden = showDungeons;
   elements.mapLegend.hidden = showDungeons;
-  elements.mapSearch.hidden = showDungeons;
   if (!showDungeons) setRegionMap(trackerMode === "elite" && selectedElite().lastLocationId !== null);
   renderSpawnOverlay();
 }
@@ -509,7 +524,7 @@ function renderSpawnOverlay() {
   elements.toggleSpawnOverlay.setAttribute("aria-pressed", String(spawnOverlayVisible));
   elements.toggleSpawnOverlay.setAttribute("aria-label", `${spawnOverlayVisible ? "Hide" : "Show"} approximate boss locations`);
   elements.editSpawnOverlay.setAttribute("aria-pressed", String(overlayEditing));
-  elements.editSpawnOverlay.textContent = overlayEditing ? "Done editing" : "Edit locations";
+  elements.editSpawnOverlay.textContent = overlayEditing ? "Done adding" : "Add custom boss locations";
   elements.restoreSpawnOverlay.hidden = !overlayEditing || !canMutate();
 }
 
@@ -557,17 +572,24 @@ function renderElite(now) {
   elements.eliteCards.innerHTML = eliteTerritories.map((elite) => {
     const status = getStatus(elite.respawnAt, now);
     const lastLocation = ZONES.find(({ id }) => id === elite.lastLocationId)?.name ?? "No location recorded";
-    return `<button class="elite-card ${status.state}${elite.region === regionFilter ? " is-active" : ""}" data-region="${elite.region}"><header><h3>${REGIONS[elite.region].label}</h3><span class="elite-state">${elite.estimated ? "Estimated" : statusLabel(status)}</span></header><time>${statusTime(status)}</time><small>${lastLocation}</small></button>`;
+    return `<button class="elite-card ${status.state}${elite.region === regionFilter ? " is-active" : ""}" data-region="${elite.region}"><header><h3>${REGIONS[elite.region].label}</h3><span class="elite-state">${eliteIsEstimated(elite) ? "Estimated" : statusLabel(status)}</span></header><time>${statusTime(status)}</time><small>${lastLocation}</small></button>`;
   }).join("");
 
   const elite = selectedElite();
   const status = getStatus(elite.respawnAt, now);
+  const rule = eliteRuleCopy(elite);
   elements.eliteName.textContent = elite.name;
   elements.eliteStatus.textContent = statusLabel(status);
   elements.eliteStatus.className = `status ${status.state}`;
   elements.eliteCountdown.textContent = statusTime(status);
+  elements.eliteRuleBadge.textContent = rule.badge;
+  elements.eliteRuleText.textContent = rule.text;
+  if (document.activeElement !== elements.eliteMinutes) elements.eliteMinutes.value = elite.respawnMinutes;
+  elements.eliteMinutes.disabled = !canMutate();
+  const eliteRespawnLabel = eliteIsEstimated(elite) ? "Estimated" : "Expected";
   elements.eliteRespawnTime.textContent = status.state === "unknown" ? "No kill time recorded" : status.ready ? `Spawned ${formatDuration(status.elapsed)} ago — may already be defeated` : `${elite.estimated ? "Estimated" : "Expected"} at ${formatClock(elite.respawnAt)}`;
   const options = ZONES.filter(({ region }) => region === regionFilter);
+  if (status.state === "cooldown") elements.eliteRespawnTime.textContent = `${eliteRespawnLabel} at ${formatClock(elite.respawnAt)}`;
   elements.eliteLocation.innerHTML = `<option value="">Choose a boss location</option>` + options.map(({ id, name }) => `<option value="${id}">${name}</option>`).join("");
   elements.eliteLocation.value = elite.lastLocationId ?? "";
   elements.eliteLocation.disabled = !canMutate();
@@ -601,6 +623,10 @@ function renderNormal(now) {
   elements.countdown.textContent = statusTime(status);
   if (document.activeElement !== elements.normalMinutes) elements.normalMinutes.value = boss.respawnMinutes;
   elements.normalMinutes.disabled = boss.contentType === "dungeon" || !canMutate();
+  elements.timerRule.hidden = boss.contentType === "dungeon" && boss.name !== "Syleus";
+  elements.timerRule.textContent = boss.contentType === "dungeon"
+    ? "Confirmed 4 hour respawn between bosses"
+    : "Estimated 75 minute to 3 hour respawn — not confirmed";
   elements.respawnTime.textContent = status.state === "unknown" ? "No kill time recorded" : status.ready ? `Spawned ${formatDuration(status.elapsed)} ago — may already be defeated` : `${boss.estimated || boss.contentType !== "dungeon" ? "Estimated" : "Expected"} at ${formatClock(boss.respawnAt)}`;
   elements.listTitle.textContent = contentMode === "zone" ? "Boss locations" : "Dungeons";
 
@@ -627,8 +653,9 @@ function renderNotifications(now) {
     const status = getStatus(record.respawnAt, now);
     const isElite = record.kind === "elite";
     const title = recordLabel(record);
+    const eliteContext = isElite ? `Elite territory · ${eliteIsEstimated(record) ? `${record.respawnMinutes} min estimate` : "confirmed 4h"}` : null;
     const context = isElite ? "Elite territory · confirmed 4h" : record.contentType === "dungeon" ? "Dungeon · confirmed 4h" : `${REGIONS[record.region].label} · normal estimate`;
-    return `<button class="notification-record" data-record-id="${record.id}"><span class="list-state ${status.state}"></span><span><strong>${title}</strong><small>${context}</small></span><time>${status.ready ? `AVAILABLE +${formatDuration(status.elapsed)}` : formatDuration(status.remaining)}</time></button>`;
+    return `<button class="notification-record" data-record-id="${record.id}"><span class="list-state ${status.state}"></span><span><strong>${title}</strong><small>${eliteContext || context}</small></span><time>${status.ready ? `AVAILABLE +${formatDuration(status.elapsed)}` : formatDuration(status.remaining)}</time></button>`;
   }).join("") : "<p>No records yet.</p>";
 }
 
@@ -647,7 +674,7 @@ function render(now = Date.now()) {
   renderImminentSpawnDialog(now);
   mutationControls.forEach((selector) => {
     const control = $(selector);
-    if (control && selector !== "#normalMinutes" && selector !== "#eliteLocation") control.disabled = !canMutate();
+    if (control && !["#normalMinutes", "#eliteMinutes", "#eliteLocation"].includes(selector)) control.disabled = !canMutate();
   });
   elements.overlayEditor.hidden = trackerMode === "dungeon" || !canMutate();
   checkSpawnAlerts(now);
@@ -1040,38 +1067,6 @@ elements.regionNav.addEventListener("click", (event) => {
   render();
 });
 
-function selectSearchedLocation(showMissing = false) {
-  const query = elements.locationSearch.value.trim().toLocaleLowerCase();
-  if (!query) {
-    elements.mapMessage.textContent = "";
-    if (trackerMode !== "dungeon") setRegionMap(false);
-    return false;
-  }
-  const zone = ZONES.find(({ name }) => name.toLocaleLowerCase() === query);
-  if (!zone) {
-    elements.mapMessage.textContent = showMissing && query ? "Location not found." : "";
-    return false;
-  }
-  elements.mapMessage.textContent = "";
-  trackerMode = "normal";
-  contentMode = "zone";
-  regionFilter = zone.region;
-  selectedNormalId = zone.id;
-  setMapSurface();
-  render();
-  focusMapLocation(zone);
-  return true;
-}
-
-elements.locationSearch.addEventListener("input", () => selectSearchedLocation(false));
-elements.locationSearch.addEventListener("search", () => selectSearchedLocation(false));
-elements.locationSearch.addEventListener("change", () => selectSearchedLocation(true));
-elements.locationSearch.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter") return;
-  event.preventDefault();
-  selectSearchedLocation(true);
-});
-
 elements.mapImage.addEventListener("error", () => { elements.mapError.hidden = false; });
 elements.mapImage.addEventListener("load", () => { elements.mapError.hidden = true; });
 
@@ -1135,18 +1130,22 @@ elements.eliteLocation.addEventListener("change", async (event) => {
   await persist(elite);
 });
 
-$("#killElite").addEventListener("click", async () => {
+async function startEliteTimer(estimated = false) {
   const elite = selectedElite();
   if (!elite.lastLocationId) {
-    notify("Choose the defeated Elite location first.");
+    notify("Choose the Elite location first.");
     elements.eliteLocation.focus();
     return;
   }
   if (elite.respawnAt !== null && !confirm(`Restart the ${REGIONS[elite.region].label} Elite timer from now?`)) return;
-  elite.respawnAt = getRespawnAt(Date.now(), ELITE_RESPAWN_MINUTES);
-  delete elite.estimated;
-  if (await persist(elite)) notify(`${REGIONS[elite.region].label} Elite: confirmed 4 hour timer started`);
-});
+  elite.respawnAt = getRespawnAt(Date.now(), elite.respawnMinutes);
+  if (estimated) elite.estimated = true;
+  else delete elite.estimated;
+  if (await persist(elite)) notify(`${REGIONS[elite.region].label} Elite: ${estimated ? "estimated " : ""}${elite.respawnMinutes} minute timer started`);
+}
+
+$("#killElite").addEventListener("click", () => startEliteTimer(false));
+$("#estimateElite").addEventListener("click", () => startEliteTimer(true));
 
 $("#killBoss").addEventListener("click", async () => {
   const boss = selectedBoss();
@@ -1161,6 +1160,11 @@ elements.normalMinutes.addEventListener("input", (event) => {
   render();
 });
 elements.normalMinutes.addEventListener("change", async () => { await persist(selectedBoss()); });
+elements.eliteMinutes.addEventListener("input", (event) => {
+  selectedElite().respawnMinutes = clampEliteMinutes(event.target.value);
+  render();
+});
+elements.eliteMinutes.addEventListener("change", async () => { await persist(selectedElite()); });
 
 $("#resetElite").addEventListener("click", async () => {
   const elite = selectedElite();
@@ -1217,11 +1221,11 @@ function openTimeDialog(type) {
     elements.eliteLocation.focus();
     return;
   }
-  const minutes = type === "elite" ? ELITE_RESPAWN_MINUTES : record.respawnMinutes;
+  const minutes = record.respawnMinutes;
   const killedAt = record.respawnAt !== null ? record.respawnAt - minutes * 60 * 1000 : Date.now();
   elements.respawnInput.value = new Date(killedAt - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
   elements.timeDialogTitle.textContent = type === "elite" ? "Enter Elite kill time" : record.contentType === "dungeon" ? "Enter dungeon boss kill time" : "Enter normal boss kill time";
-  elements.timeDialogText.textContent = type === "elite" ? "The fixed 4 hour Elite respawn will be calculated from this time." : record.contentType === "dungeon" ? "The fixed 4 hour dungeon respawn will be calculated from this time." : `The ${record.respawnMinutes} minute estimate will be calculated from this time.`;
+  elements.timeDialogText.textContent = type === "elite" ? `The ${record.respawnMinutes} minute Elite respawn will be calculated from this time.` : record.contentType === "dungeon" ? "The fixed 4 hour dungeon respawn will be calculated from this time." : `The ${record.respawnMinutes} minute estimate will be calculated from this time.`;
   const canEstimate = true;
   elements.estimatedTimeLabel.hidden = !canEstimate;
   elements.estimatedTime.checked = canEstimate && record.estimated === true;
@@ -1235,7 +1239,7 @@ $("#saveTime").addEventListener("click", async (event) => {
   if (!elements.respawnInput.value || !timeTarget) return;
   event.preventDefault();
   const record = timeTarget.type === "elite" ? eliteTerritories.find(({ id }) => id === timeTarget.id) : normalBosses.find(({ id }) => id === timeTarget.id);
-  const minutes = timeTarget.type === "elite" ? ELITE_RESPAWN_MINUTES : record.respawnMinutes;
+  const minutes = record.respawnMinutes;
   record.respawnAt = getRespawnAt(new Date(elements.respawnInput.value).getTime(), minutes);
   if (timeTarget.type === "elite" || timeTarget.type === "normal") {
     if (elements.estimatedTime.checked) record.estimated = true;
@@ -1368,7 +1372,7 @@ elements.editSpawnOverlay.addEventListener("click", () => {
 elements.restoreSpawnOverlay.addEventListener("click", async () => {
   const overlay = selectedOverlay();
   overlay.points = (SPAWN_OVERLAYS[regionFilter] || []).map(({ x, y }) => ({ x, y }));
-  if (await persist(overlay, "restore-spawn-locations")) notify(`${REGIONS[regionFilter].label} locations restored`);
+  if (await persist(overlay, "restore-spawn-locations")) notify(`${REGIONS[regionFilter].label} locations cleared`);
 });
 elements.mapStage.addEventListener("click", async (event) => {
   if (!overlayEditing || !canMutate()) return;

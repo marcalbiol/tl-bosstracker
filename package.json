@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "local": "node ./scripts/local-dev.mjs",
     "test": "node --test",
     "dev:setup": "wrangler d1 migrations apply tl-boss-tracker --local && wrangler d1 execute tl-boss-tracker --local --command \"PRAGMA foreign_key_check;\"",
     "dev": "wrangler dev",

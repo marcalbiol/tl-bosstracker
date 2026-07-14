@@ -1,4 +1,4 @@
-import { clampNormalMinutes } from "./logic.js";
+import { clampEliteMinutes, clampNormalMinutes } from "./logic.js";
 import { ZONES } from "./zones.js";
 
 const normalId = (id) => Number.isInteger(id) && ((id >= 1 && id <= 30) || (id >= 101 && id <= 109));
@@ -28,7 +28,15 @@ export function validateStateUpdate(value) {
     if (!regions.has(region) || value.id !== `elite:${region}` || value.region !== region) throw new Error("Invalid Elite region");
     const lastLocationId = value.lastLocationId ?? null;
     if (lastLocationId !== null && zoneRegions.get(lastLocationId) !== region) throw new Error("Invalid Elite location");
-    return { id: value.id, kind: "elite", region, respawnAt: value.respawnAt, lastLocationId, ...(value.estimated === true ? { estimated: true } : {}) };
+    return {
+      id: value.id,
+      kind: "elite",
+      region,
+      respawnAt: value.respawnAt,
+      lastLocationId,
+      respawnMinutes: clampEliteMinutes(value.respawnMinutes),
+      ...(value.estimated === true ? { estimated: true } : {})
+    };
   }
 
   if (!normalId(value.id)) throw new Error("Invalid id");

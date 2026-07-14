@@ -73,12 +73,15 @@ test("drops the legacy 120 minute default back to 75 when the boss is unknown", 
   });
 });
 
-test("normalizes a territory Elite record", () => {
+test("normalizes a territory Elite record with an editable respawn estimate", () => {
   assert.deepEqual(normalizeEliteRecord("laslan", { respawnAt: 9_000, lastLocationId: 2 }), {
-    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2
+    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2, respawnMinutes: 240
   });
   assert.deepEqual(normalizeEliteRecord("laslan", { respawnAt: 9_000, lastLocationId: 2, estimated: true }), {
-    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2, estimated: true
+    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2, respawnMinutes: 240, estimated: true
+  });
+  assert.deepEqual(normalizeEliteRecord("talandre", { respawnAt: 9_000, lastLocationId: 20, respawnMinutes: 315 }), {
+    id: "elite:talandre", kind: "elite", region: "talandre", respawnAt: 9_000, lastLocationId: 20, respawnMinutes: 315
   });
 });
 
@@ -124,7 +127,7 @@ test("keeps the Elite map location when migrating the new content type", () => {
 });
 
 test("does not overwrite an existing territory Elite during migration", () => {
-  const existing = { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 99_000, lastLocationId: 1 };
+  const existing = { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 99_000, lastLocationId: 1, respawnMinutes: 240 };
   const migrated = migrateLegacyElites([{ id: 1, kind: "zone", region: "laslan" }], {
     "elite:laslan": existing,
     1: { id: 1, elite: true, respawnAt: 50_000, respawnMinutes: 180 }

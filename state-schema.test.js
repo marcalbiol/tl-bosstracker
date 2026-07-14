@@ -7,10 +7,13 @@ test("accepts only known timer and elite fields", () => {
     id: 1, kind: "normal", respawnAt: 123, respawnMinutes: 150
   });
   assert.deepEqual(validateStateUpdate({ id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 456, lastLocationId: 2 }), {
-    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 456, lastLocationId: 2
+    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 456, lastLocationId: 2, respawnMinutes: 240
   });
   assert.deepEqual(validateStateUpdate({ id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 456, lastLocationId: 2, estimated: true }), {
-    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 456, lastLocationId: 2, estimated: true
+    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 456, lastLocationId: 2, respawnMinutes: 240, estimated: true
+  });
+  assert.deepEqual(validateStateUpdate({ id: "elite:talandre", kind: "elite", region: "talandre", respawnAt: 456, lastLocationId: 20, respawnMinutes: 315 }), {
+    id: "elite:talandre", kind: "elite", region: "talandre", respawnAt: 456, lastLocationId: 20, respawnMinutes: 315
   });
   assert.deepEqual(validateStateUpdate({ id: 101, kind: "normal", respawnAt: 123, respawnMinutes: 240, estimated: true }), {
     id: 101, kind: "normal", respawnAt: 123, respawnMinutes: 240, estimated: true

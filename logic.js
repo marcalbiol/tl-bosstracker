@@ -10,6 +10,10 @@ export const DEFAULT_NORMAL_MINUTES = NORMAL_DEFAULT_MINUTES;
 export const DEFAULT_ELITE_MINUTES = ELITE_RESPAWN_MINUTES;
 export const clampZoom = (scale) => Math.min(2.5, Math.max(0.75, scale));
 export const canRefresh = (lastRefreshAt, now = Date.now()) => now - lastRefreshAt >= MANUAL_REFRESH_COOLDOWN_MS;
+export const clampEliteMinutes = (value) => Math.min(1440, Math.max(
+  1,
+  Math.round(Number(value) || ELITE_RESPAWN_MINUTES)
+));
 
 export function createRequestGate() {
   let generation = 0;
@@ -63,7 +67,8 @@ export function normalizeEliteRecord(region, value = {}) {
     kind: "elite",
     region,
     respawnAt: value.respawnAt ?? null,
-    lastLocationId: value.lastLocationId ?? null
+    lastLocationId: value.lastLocationId ?? null,
+    respawnMinutes: clampEliteMinutes(value.respawnMinutes)
   };
   if (value.estimated === true) record.estimated = true;
   return record;
