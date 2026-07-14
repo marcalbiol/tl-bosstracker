@@ -48,14 +48,17 @@ const zoneData = [
   ["nix", "Entropic Tundra", 67.7, 91.2]
 ];
 
-export const ZONES = zoneData.map(([region, name, x, y], index) => ({ id: index + 1, region, name, x, y }));
+export const ZONES = zoneData
+  .map(([region, name, x, y], index) => ({ id: index + 1, region, name, x, y }))
+  .filter(({ name }) => !["Golden Rye Pastures", "Windhill Shores"].includes(name));
 
 const points = (values) => values.map(([x, y]) => ({ x, y }));
 
 export const SPAWN_OVERLAYS = {
-  stonegard: points([[48.9,13.5],[60.7,12.3],[55.1,18.1],[42.3,27.9],[48.5,32.1],[64,30],[75.1,33.8],[83.6,31.4],[35.3,41.3],[75.4,52.6],[80.6,61.8],[26.6,68.3],[45.9,76.7],[43.3,80.8],[12.6,80.4]]),
-  laslan: points([[35.2,8.1],[20.2,17.1],[35.3,16.1],[47.7,26],[39.8,30.4],[58.4,33],[48,38.1],[68.4,51.8],[73.1,52.7],[96.3,56.8],[54.2,68.8],[62.2,76.2],[69.4,89.5]]),
-  talandre: points([[4.4,10.9],[18.6,20],[11.2,32.2],[18.4,34.9],[50,23],[52.9,24],[63.7,15.7],[60.1,36.5],[64.7,61.3],[68.2,60],[61.9,75.9],[63.9,82.3],[83.8,86.6],[86.2,93.7]])
+  laslan: points([]),
+  stonegard: points([]),
+  talandre: points([]),
+  nix: points([])
 };
 
 export const DUNGEONS = [

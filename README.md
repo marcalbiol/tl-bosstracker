@@ -33,7 +33,7 @@ Every timer begins as Unknown. A kill can be recorded immediately or with a manu
 - Private guest mode stored only in the current browser.
 - Confirmed shared writes to D1. The browser cache is read-only startup paint, never an offline write queue.
 - Session activity history with actor profiles and sanitized timer summaries. Network and abuse-investigation metadata is not returned by the audit API.
-- Automatic visible-tab refresh, manual refresh cooldown, map overlays, timer resets, and manual kill-time entry.
+- Automatic visible-tab refresh, manual refresh cooldown, player-managed map overlays, timer resets, and manual kill-time entry.
 - Optional 10-minute sound/browser alerts with a scope of off, all, or elite-dungeon.
 
 ## Architecture
@@ -102,6 +102,26 @@ npx wrangler dev
 
 Wrangler normally serves the complete application at `http://localhost:8787`.
 
+## Development workflow
+
+Use the `dev` branch for day-to-day changes so `master` stays aligned with production.
+
+```bash
+git switch dev
+npm install
+npm run local
+```
+
+Before merging `dev` back into `master` for a production rollout, run:
+
+```bash
+npm run verify
+```
+
+`npm run local` reapplies local D1 migrations, runs `PRAGMA foreign_key_check;`, and then opens Wrangler on localhost. `npm run dev:setup` remains available if you want to prepare local D1 without starting the server. `npm run verify` bundles the required pre-production checks into one command: test suite plus `wrangler deploy --dry-run`.
+
+For local stability, `npm run local` serves a generated `.local-assets/` folder instead of watching the whole repository root. Re-run the command after frontend file changes if you want Wrangler to pick up a fresh static snapshot.
+
 ## Tests and packaging
 
 ```bash
@@ -131,4 +151,4 @@ D1 stores Discord profiles and auth sessions in `discord_users` and `auth_sessio
 
 ## Disclaimer
 
-This community tool is not affiliated with NCSOFT or Amazon Games. Normal-boss intervals remain estimates; Elite territory and dungeon cycles are tracked as confirmed four-hour cycles based on the project's current information.
+This community tool is not affiliated with NCSOFT or Amazon Games. Normal-boss intervals remain estimates; dungeon cycles stay on the confirmed four-hour timer; Laslan and Stonegard Elite territories default to the confirmed four-hour timer, while Talandre and Nix start at four hours but remain editable until the community confirms their cycle.

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canRefresh, clampNormalMinutes, clampZoom, createRequestGate, filterAlertRecords, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getRoleCapabilities, getSharedCacheKey, getStatus, migrateAlertPreference, migrateLegacyElites, normalizeEliteRecord, normalizeNormalRecord, reloadAfterRelease, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
+import { ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canEditNextSpawn, canRefresh, clampNormalMinutes, clampZoom, createRequestGate, filterAlertRecords, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getRoleCapabilities, getSharedCacheKey, getStatus, migrateAlertPreference, migrateLegacyElites, normalizeEliteRecord, normalizeNextSpawnRecord, normalizeNormalRecord, reloadAfterRelease, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
 
 test("rejects responses superseded by a newer request or invalidation", () => {
   const gate = createRequestGate();
@@ -27,6 +27,18 @@ test("derives editing and session actions from guest and member roles", () => {
   assert.deepEqual(getRoleCapabilities("shared", "owner"), { canEdit: true, isOwner: true, canLeave: false });
   assert.deepEqual(getRoleCapabilities("shared", "writer"), { canEdit: true, isOwner: false, canLeave: true });
   assert.deepEqual(getRoleCapabilities("shared", "reader"), { canEdit: false, isOwner: false, canLeave: true });
+  assert.deepEqual(getRoleCapabilities("publicGuest"), { canEdit: false, canSuggest: true, isOwner: false, canLeave: false });
+});
+
+test("normalizes next-spawn pins and only allows editing during matching cooldown", () => {
+  assert.deepEqual(normalizeNextSpawnRecord(1, { respawnAt: 123, points: [{ x: 1, y: 2 }, { x: 3, y: 4 }] }), {
+    id: "next:1", kind: "next-spawn", bossId: 1, respawnAt: 123, points: [{ x: 1, y: 2 }, { x: 3, y: 4 }]
+  });
+  assert.deepEqual(normalizeNextSpawnRecord(1, { respawnAt: 123, points: Array.from({ length: 8 }, () => ({ x: 1, y: 1 })) }).points, Array.from({ length: 7 }, () => ({ x: 1, y: 1 })));
+  assert.equal(canEditNextSpawn({ respawnAt: 9_000 }, { respawnAt: 9_000 }, 6_000), true);
+  assert.equal(canEditNextSpawn({ respawnAt: 9_000 }, { respawnAt: 8_000 }, 6_000), false);
+  assert.equal(canEditNextSpawn({ respawnAt: null }, { respawnAt: null }, 6_000), false);
+  assert.equal(canEditNextSpawn({ respawnAt: 5_000 }, { respawnAt: 5_000 }, 6_000), false);
 });
 
 test("migrates alert preferences and scopes alerts to all or Elite and dungeon records", () => {
@@ -73,12 +85,15 @@ test("drops the legacy 120 minute default back to 75 when the boss is unknown", 
   });
 });
 
-test("normalizes a territory Elite record", () => {
+test("normalizes a territory Elite record with an editable respawn estimate", () => {
   assert.deepEqual(normalizeEliteRecord("laslan", { respawnAt: 9_000, lastLocationId: 2 }), {
-    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2
+    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2, respawnMinutes: 240
   });
   assert.deepEqual(normalizeEliteRecord("laslan", { respawnAt: 9_000, lastLocationId: 2, estimated: true }), {
-    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2, estimated: true
+    id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 9_000, lastLocationId: 2, respawnMinutes: 240, estimated: true
+  });
+  assert.deepEqual(normalizeEliteRecord("talandre", { respawnAt: 9_000, lastLocationId: 20, respawnMinutes: 315 }), {
+    id: "elite:talandre", kind: "elite", region: "talandre", respawnAt: 9_000, lastLocationId: 20, respawnMinutes: 315
   });
 });
 
@@ -124,7 +139,7 @@ test("keeps the Elite map location when migrating the new content type", () => {
 });
 
 test("does not overwrite an existing territory Elite during migration", () => {
-  const existing = { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 99_000, lastLocationId: 1 };
+  const existing = { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 99_000, lastLocationId: 1, respawnMinutes: 240 };
   const migrated = migrateLegacyElites([{ id: 1, kind: "zone", region: "laslan" }], {
     "elite:laslan": existing,
     1: { id: 1, elite: true, respawnAt: 50_000, respawnMinutes: 180 }

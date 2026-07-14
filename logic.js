@@ -10,6 +10,10 @@ export const DEFAULT_NORMAL_MINUTES = NORMAL_DEFAULT_MINUTES;
 export const DEFAULT_ELITE_MINUTES = ELITE_RESPAWN_MINUTES;
 export const clampZoom = (scale) => Math.min(2.5, Math.max(0.75, scale));
 export const canRefresh = (lastRefreshAt, now = Date.now()) => now - lastRefreshAt >= MANUAL_REFRESH_COOLDOWN_MS;
+export const clampEliteMinutes = (value) => Math.min(1440, Math.max(
+  1,
+  Math.round(Number(value) || ELITE_RESPAWN_MINUTES)
+));
 
 export function createRequestGate() {
   let generation = 0;
@@ -27,6 +31,7 @@ export async function reloadAfterRelease(release, reload) {
 
 export const getRoleCapabilities = (mode, role) => ({
   canEdit: mode === "guest" || role === "owner" || role === "writer",
+  ...(mode === "publicGuest" ? { canSuggest: true } : {}),
   isOwner: mode === "shared" && role === "owner",
   canLeave: mode === "shared" && (role === "reader" || role === "writer")
 });
@@ -63,10 +68,28 @@ export function normalizeEliteRecord(region, value = {}) {
     kind: "elite",
     region,
     respawnAt: value.respawnAt ?? null,
-    lastLocationId: value.lastLocationId ?? null
+    lastLocationId: value.lastLocationId ?? null,
+    respawnMinutes: clampEliteMinutes(value.respawnMinutes)
   };
   if (value.estimated === true) record.estimated = true;
   return record;
+}
+
+export function normalizeNextSpawnRecord(bossId, value = {}) {
+  return {
+    id: `next:${bossId}`,
+    kind: "next-spawn",
+    bossId,
+    respawnAt: Number.isInteger(value.respawnAt) ? value.respawnAt : null,
+    points: (Array.isArray(value.points) ? value.points : [])
+      .filter(({ x, y } = {}) => Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x <= 100 && y >= 0 && y <= 100)
+      .slice(0, 7)
+      .map(({ x, y }) => ({ x, y }))
+  };
+}
+
+export function canEditNextSpawn(boss, nextSpawn, now = Date.now()) {
+  return getStatus(boss?.respawnAt, now).state === "cooldown" && boss.respawnAt === nextSpawn?.respawnAt;
 }
 
 export function migrateLegacyElites(items, remote = {}) {

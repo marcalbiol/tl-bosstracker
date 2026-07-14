@@ -7,7 +7,7 @@ test("keeps the frontend free of legacy auth, queues, and actor headers", async 
     readFile(new URL("./app.js", import.meta.url), "utf8"),
     readFile(new URL("./index.html", import.meta.url), "utf8")
   ]);
-  assert.doesNotMatch(html, /PIN|pinInput|authForm/i);
+  assert.doesNotMatch(html, /pinInput|authForm/i);
   assert.doesNotMatch(app, /pendingKey|savePending|syncUpdate|queueMigration|X-Tracker-Actor|X-Tracker-Action|actorId|actorKey/);
   assert.doesNotMatch(app, /Sincronizado|Desconocido|Marcar|Introducir|Resetear|Aparici[oó]n|pr[oó]ximo boss/);
 });
@@ -18,10 +18,28 @@ test("keeps spawn-location actions in the static shell", async () => {
     readFile(new URL("./index.html", import.meta.url), "utf8")
   ]);
   assert.match(html, /id="editSpawnOverlay"/);
+  assert.match(html, /Add custom boss locations/);
   assert.match(html, /id="restoreSpawnOverlay"/);
   assert.match(app, /add-spawn-location/);
   assert.match(app, /remove-spawn-location/);
   assert.match(app, /restore-spawn-locations/);
+});
+
+test("removes the map location search shell", async () => {
+  const [app, html, css] = await Promise.all([
+    readFile(new URL("./app.js", import.meta.url), "utf8"),
+    readFile(new URL("./index.html", import.meta.url), "utf8"),
+    readFile(new URL("./styles.css", import.meta.url), "utf8")
+  ]);
+  assert.doesNotMatch(html, /id="mapSearch"|Find a location|Search all territories|id="locationSearch"|id="locationOptions"|id="mapMessage"/);
+  assert.doesNotMatch(app, /locationSearch|locationOptions|mapSearch|mapMessage|selectSearchedLocation/);
+  assert.doesNotMatch(css, /\.map-search\b/);
+});
+
+test("reuses the normal estimate input layout for Elite timers", async () => {
+  const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
+  assert.match(html, /<div class="normal-timer-row">[\s\S]*id="eliteCountdown"[\s\S]*<label for="eliteMinutes">Estimate[\s\S]*id="eliteMinutes"/);
+  assert.doesNotMatch(html, /<label class="location-field" for="eliteMinutes">/);
 });
 
 test("keeps map marker positions out of CSP-blocked inline HTML", async () => {
@@ -31,7 +49,7 @@ test("keeps map marker positions out of CSP-blocked inline HTML", async () => {
 
 test("styles interactive map help for desktop, keyboard, and narrow screens", async () => {
   const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
-  assert.match(css, /\.map-search/);
+  assert.match(css, /\.normal-timer-row\s*\{[^}]*margin:\s*8px 0 18px/s);
   assert.match(css, /\.boss-marker:focus-visible::after/);
   assert.match(css, /\.boss-marker\s*\{[^}]*width:\s*128px[^}]*height:\s*64px/s);
   assert.match(css, /\.help-dialog/);
@@ -74,4 +92,12 @@ test("documents safe regional replacements and the deferred world-map calibratio
   assert.match(readme, /same geographic framing/i);
   assert.match(readme, /\{ x, y, width, height \}/);
   assert.match(readme, /local.*percent.*world/is);
+});
+
+test("ships one local launcher command for D1 setup and wrangler dev", async () => {
+  const packageJson = JSON.parse(await readFile(new URL("./package.json", import.meta.url), "utf8"));
+  assert.equal(packageJson.scripts.local, "node ./scripts/local-dev.mjs");
+  const launcher = await readFile(new URL("./scripts/local-dev.mjs", import.meta.url), "utf8");
+  assert.match(launcher, /\["dev", "--assets", localAssetsDir\]/);
+  assert.match(launcher, /\.local-assets/);
 });

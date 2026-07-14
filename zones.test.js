@@ -6,9 +6,9 @@ test("contains every trackable zone from the four supplied maps", () => {
   assert.deepEqual(Object.keys(REGIONS), ["laslan", "stonegard", "talandre", "nix"]);
   assert.deepEqual(
     Object.fromEntries(Object.keys(REGIONS).map((region) => [region, ZONES.filter((zone) => zone.region === region).length])),
-    { laslan: 10, stonegard: 9, talandre: 6, nix: 5 }
+    { laslan: 8, stonegard: 9, talandre: 6, nix: 5 }
   );
-  assert.equal(ZONES.length, 30);
+  assert.equal(ZONES.length, 28);
 });
 
 test("uses the supplied map dimensions without changing stored coordinates", () => {
@@ -28,6 +28,8 @@ test("uses unique official zone names and valid marker coordinates", () => {
   assert.equal(new Set(ZONES.map(({ name }) => name)).size, ZONES.length);
   assert.ok(ZONES.some(({ name }) => name === "Monolith Wastelands"));
   assert.ok(ZONES.some(({ name }) => name === "Moonlight Desert"));
+  assert.equal(ZONES.some(({ name }) => name === "Golden Rye Pastures"), false);
+  assert.equal(ZONES.some(({ name }) => name === "Windhill Shores"), false);
   assert.ok(ZONES.every(({ x, y }) => x >= 0 && x <= 100 && y >= 0 && y <= 100));
 });
 
@@ -40,15 +42,15 @@ test("contains the supplied dungeons grouped by region", () => {
   assert.ok(DUNGEONS.some(({ name }) => name === "Temple of Truth"));
 });
 
-test("contains approximate spawn overlays for the three supplied maps", () => {
-  assert.deepEqual(Object.keys(SPAWN_OVERLAYS), ["stonegard", "laslan", "talandre"]);
+test("starts with no approximate spawn overlays until players add their own", () => {
+  assert.deepEqual(Object.keys(SPAWN_OVERLAYS), ["laslan", "stonegard", "talandre", "nix"]);
   assert.deepEqual(Object.fromEntries(Object.entries(SPAWN_OVERLAYS).map(([region, points]) => [region, points.length])), {
-    stonegard: 15, laslan: 13, talandre: 14
+    laslan: 0, stonegard: 0, talandre: 0, nix: 0
   });
   assert.ok(Object.values(SPAWN_OVERLAYS).flat().every(({ x, y }) => x >= 0 && x <= 100 && y >= 0 && y <= 100));
 });
 
-test("keeps transformed default overlay points inside the replacement map crops", () => {
+test("keeps transformed user overlay points inside the replacement map crops", () => {
   for (const [region, points] of Object.entries(SPAWN_OVERLAYS)) {
     assert.deepEqual(
       points.map((point, index) => ({ index, ...mapPoint(region, point) })).filter(({ x, y }) => x < 0 || x > 100 || y < 0 || y > 100),

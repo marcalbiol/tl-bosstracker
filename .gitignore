@@ -4,6 +4,7 @@ node_modules/
 
 # Cloudflare and Netlify local state
 .wrangler/
+.local-assets/
 .netlify/
 .dev.vars
 .dev.vars.*

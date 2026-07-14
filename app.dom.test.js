@@ -84,63 +84,16 @@ test("boots through an awaitable hook and keeps guest mutations local", async ()
   assert.ok(JSON.parse(app.storage.getItem("tl-boss-tracker-guest-v1"))[1].respawnAt > Date.now());
 });
 
-test("searches every region, focuses the matching marker, and never writes state", async () => {
+test("recovers from a failed map image", async () => {
   const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
   await app.module.appReady;
   app.document.querySelector("#guestLogin").click();
   await tick();
-
-  const requestCount = app.requests.length;
-  const search = app.document.querySelector("#locationSearch");
-  search.value = "Moonlight Desert";
-  const enter = new app.window.Event("keydown", { bubbles: true, cancelable: true });
-  Object.defineProperty(enter, "key", { value: "Enter" });
-  search.dispatchEvent(enter);
-
-  assert.equal(app.requests.length, requestCount);
-  assert.equal(app.document.querySelector('.region-button[data-region="stonegard"]').classList.contains("is-active"), true);
-  assert.equal(app.document.querySelector('#bossList [data-id="16"]').classList.contains("is-selected"), true);
-  assert.match(app.document.querySelector('#markers [data-id="16"]').getAttribute("style"), /left:37\.7.*top:50\.3/);
-  assert.match(app.document.querySelector("#mapStage").style.transform, /scale\(1\.75\)/);
-  assert.match(app.document.querySelector('#markers [data-id="16"]').dataset.tooltip, /Moonlight Desert.*Unknown/);
-});
-
-test("reports unmatched searches and recovers from a failed map image", async () => {
-  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
-  await app.module.appReady;
-  app.document.querySelector("#guestLogin").click();
-  await tick();
-
-  const search = app.document.querySelector("#locationSearch");
-  search.value = "Missing place";
-  search.dispatchEvent(new app.window.Event("change", { bubbles: true }));
-  assert.equal(app.document.querySelector("#mapMessage").textContent, "Location not found.");
 
   app.document.querySelector("#mapImage").dispatchEvent(new app.window.Event("error"));
   assert.equal(app.document.querySelector("#mapError").hidden, false);
   app.document.querySelector("#mapImage").dispatchEvent(new app.window.Event("load"));
   assert.equal(app.document.querySelector("#mapError").hidden, true);
-});
-
-test("clearing the zone search resets the input and map view", async () => {
-  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
-  await app.module.appReady;
-  app.document.querySelector("#guestLogin").click();
-  await tick();
-
-  const search = app.document.querySelector("#locationSearch");
-  search.value = "Moonlight Desert";
-  const enter = new app.window.Event("keydown", { bubbles: true, cancelable: true });
-  Object.defineProperty(enter, "key", { value: "Enter" });
-  search.dispatchEvent(enter);
-  assert.match(app.document.querySelector("#mapStage").style.transform, /scale\(1\.75\)/);
-
-  search.value = "";
-  search.dispatchEvent(new app.window.Event("search", { bubbles: true }));
-
-  assert.equal(search.value, "");
-  assert.equal(app.document.querySelector("#mapMessage").textContent, "");
-  assert.match(app.document.querySelector("#mapStage").style.transform, /scale\(1\)/);
 });
 
 test("does not render legacy overlay points outside the replacement map crop", async () => {
@@ -159,23 +112,52 @@ test("does not render legacy overlay points outside the replacement map crop", a
   assert.match(app.document.querySelector("#spawnOverlay .spawn-point").getAttribute("style"), /left:44\.5.*top:15\.6/);
 });
 
-test("editing spawn locations rerenders guest additions and removals", async () => {
+test("spawn locations start empty for guests and persist across reloads", async () => {
   const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
   const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
   await app.module.appReady;
   app.document.querySelector('[data-tracker="normal"]').click();
   const stage = app.document.querySelector("#mapStage");
   stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 });
-  const before = app.document.querySelectorAll("#spawnOverlay .spawn-point").length;
+  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, 0);
 
   app.document.querySelector("#editSpawnOverlay").click();
   stage.dispatchEvent(Object.assign(new app.window.Event("click", { bubbles: true }), { clientX: 100, clientY: 50 }));
   await tick();
-  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, before + 1);
+  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, 1);
 
-  app.document.querySelector("#spawnOverlay .spawn-point").dispatchEvent(new app.window.Event("click", { bubbles: true }));
+  const reloaded = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await reloaded.module.appReady;
+  reloaded.document.querySelector('[data-tracker="normal"]').click();
+  assert.equal(reloaded.document.querySelectorAll("#spawnOverlay .spawn-point").length, 1);
+
+  reloaded.document.querySelector("#editSpawnOverlay").click();
+  reloaded.document.querySelector("#spawnOverlay .spawn-point").dispatchEvent(new reloaded.window.Event("click", { bubbles: true }));
   await tick();
-  assert.equal(app.document.querySelectorAll("#spawnOverlay .spawn-point").length, before);
+  assert.equal(reloaded.document.querySelectorAll("#spawnOverlay .spawn-point").length, 0);
+});
+
+test("shared sessions redraw saved spawn locations from session state", async () => {
+  const app = await mount({ respond: async (path, options = {}) => {
+    if (path === "/api/me") return json(active("writer"));
+    if (path === "/api/state" && !options.method) {
+      return json({
+        "overlay:laslan": {
+          id: "overlay:laslan",
+          kind: "overlay",
+          region: "laslan",
+          points: [{ x: 50, y: 50 }]
+        }
+      });
+    }
+    throw new Error(`Unexpected shared-overlay request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+  app.document.querySelector('[data-tracker="normal"]').click();
+
+  const points = app.document.querySelectorAll("#spawnOverlay .spawn-point");
+  assert.equal(points.length, 1);
+  assert.match(points[0].getAttribute("style"), /left:57\.28.*top:53\.53/);
 });
 
 test("shows 75 minutes instead of the old 120 minute default for unknown bosses", async () => {
@@ -191,6 +173,56 @@ test("shows 75 minutes instead of the old 120 minute default for unknown bosses"
   assert.equal(app.document.querySelector("#normalMinutes").value, "75");
 });
 
+test("elite territories use editable respawn minutes, with Laslan defaulting to 240", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#eliteMinutes").value, "240");
+  app.document.querySelector("#eliteLocation").value = "2";
+  app.document.querySelector("#eliteLocation").dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  await tick();
+  app.document.querySelector("#killElite").click();
+  await tick();
+
+  const laslanSaved = JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"));
+  assert.equal(laslanSaved["elite:laslan"].respawnMinutes, 240);
+  assert.ok(Math.abs(laslanSaved["elite:laslan"].respawnAt - (Date.now() + 240 * 60_000)) < 5_000);
+
+  app.document.querySelector('.region-button[data-region="talandre"]').click();
+  app.document.querySelector("#eliteMinutes").value = "315";
+  app.document.querySelector("#eliteMinutes").dispatchEvent(new app.window.Event("input", { bubbles: true }));
+  app.document.querySelector("#eliteMinutes").dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  await tick();
+  app.document.querySelector("#eliteLocation").value = "20";
+  app.document.querySelector("#eliteLocation").dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  await tick();
+  app.document.querySelector("#killElite").click();
+  await tick();
+
+  const talandreSaved = JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"));
+  assert.equal(talandreSaved["elite:talandre"].respawnMinutes, 315);
+  assert.ok(Math.abs(talandreSaved["elite:talandre"].respawnAt - (Date.now() + 315 * 60_000)) < 5_000);
+});
+
+test("elite bosses can be marked as estimated with an expected location", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+
+  app.document.querySelector("#eliteLocation").value = "2";
+  app.document.querySelector("#eliteLocation").dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  await tick();
+  app.document.querySelector("#estimateElite").click();
+  await tick();
+
+  const saved = JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"));
+  assert.equal(saved["elite:laslan"].estimated, true);
+  assert.equal(saved["elite:laslan"].lastLocationId, 2);
+  assert.equal(app.document.querySelector("#eliteRespawnTime").textContent.startsWith("Estimated at"), true);
+  assert.ok(Math.abs(saved["elite:laslan"].respawnAt - (Date.now() + 240 * 60_000)) < 5_000);
+});
+
 test("manual dungeon times can be marked estimated in guest storage", async () => {
   const storage = memoryStorage({ "tl-boss-tracker-session-mode": "guest" });
   const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
@@ -204,6 +236,23 @@ test("manual dungeon times can be marked estimated in guest storage", async () =
 
   const saved = JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"));
   assert.equal(saved[101].estimated, true);
+});
+
+test("shows the dungeon respawn rule only for Syleus", async () => {
+  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
+  await app.module.appReady;
+  app.document.querySelector("#guestLogin").click();
+  await tick();
+  app.document.querySelector('[data-tracker="dungeon"]').click();
+
+  const rule = app.document.querySelector("#timerRule");
+  assert.equal(app.document.querySelector("#bossName").textContent, "Syleus");
+  assert.equal(rule.hidden, false);
+  assert.equal(rule.textContent, "Confirmed 4 hour respawn between bosses");
+
+  app.document.querySelector('#dungeonBoard [data-id="102"]').click();
+  assert.equal(app.document.querySelector("#bossName").textContent, "Shadow Crypt");
+  assert.equal(rule.hidden, true);
 });
 
 test("manual normal boss times can be marked estimated in guest storage", async () => {
@@ -265,6 +314,12 @@ test("shows inline onboarding and opens the five-step Help guide only from the n
 
   app.document.querySelector("#helpToggle").click();
   assert.equal(app.document.querySelector("#helpStepTitle").textContent, "Choose how to enter");
+  app.document.querySelector("#helpClose").click();
+  app.document.querySelector("#changesToggle").click();
+  assert.equal(app.document.querySelector("#changesDialog").open, true);
+  assert.match(app.document.querySelector("#changesDialog").textContent, /Public sessions/);
+  app.document.querySelector("#changesClose").click();
+  assert.equal(app.document.querySelector("#changesDialog").open, false);
 });
 
 test("shows an invite confirmation dialog before joining from a query link", async () => {
@@ -399,6 +454,193 @@ test("runs create and accepts query-prefilled join setup without legacy claim", 
   await settle();
   assert.ok(app.requests.some(({ path }) => path === "/api/sessions"));
   assert.equal(JSON.parse(app.requests.filter(({ path }) => path === "/api/session/join").at(-1).options.body).code, "typed-code");
+});
+
+test("creates public sessions from setup", async () => {
+  const app = await mount({ respond: async (path, options = {}) => {
+    if (path === "/api/me") return json({ user: profile("new-user"), session: null });
+    if (path === "/api/sessions") return json({});
+    throw new Error(`Unexpected public create request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  app.document.querySelector("#createPublicSession").click();
+  await settle();
+
+  const body = JSON.parse(app.requests.find(({ path }) => path === "/api/sessions").options.body);
+  assert.deepEqual(body, { accessMode: "public" });
+});
+
+test("public query links enter read-only suggestion mode without Discord", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-public-guest-name:other-code": "OldName" });
+  const app = await mount({ url: "http://localhost:8787/?public=public-code", storage, respond: async (path, options = {}) => {
+    if (path === "/api/public/session/join") return json({
+      user: { id: "guest-1", displayName: "Scout" },
+      session: { id: "public-session", name: "Public", role: "publicGuest", accessMode: "public", canSuggest: true, canWrite: false }
+    });
+    if (path === "/api/public/guest") return json({ user: { id: "guest-1", displayName: JSON.parse(options.body).displayName } });
+    if (path === "/api/public/state") return json({});
+    throw new Error(`Unexpected public guest request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#appRoot").hidden, false);
+  assert.equal(app.document.querySelector("#killElite").textContent.trim(), "Suggest Elite defeated now");
+  app.document.querySelector('[data-tracker="normal"]').click();
+  assert.equal(app.document.querySelector("#killBoss").disabled, false);
+  assert.equal(app.document.querySelector("#killBoss").textContent.trim(), "Suggest boss defeated now");
+  assert.equal(app.document.querySelector("#editSpawnOverlay").disabled, true);
+  assert.match(app.document.querySelector("#sessionRole").textContent, /publicGuest/);
+  assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/public/session/join").options.body).code, "public-code");
+  assert.notEqual(JSON.parse(app.requests.find(({ path }) => path === "/api/public/session/join").options.body).displayName, "OldName");
+  assert.equal(new URL(app.window.location.href).searchParams.get("public"), "public-code");
+  assert.equal(app.document.querySelector("#aliasForm").hidden, false);
+  app.document.querySelector("#aliasInput").value = "Scout Two";
+  app.document.querySelector("#aliasForm").dispatchEvent(new app.window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/public/guest").options.body).displayName, "Scout Two");
+  assert.equal(storage.getItem("tl-boss-tracker-public-guest-name:public-code"), "Scout Two");
+  assert.equal(app.document.querySelector("#userDisplayName").textContent, "Scout Two");
+});
+
+test("public guests can suggest boss timers and next spawn locations", async () => {
+  const suggestions = [];
+  const app = await mount({ url: "http://localhost:8787/?public=public-code", respond: async (path, options = {}) => {
+    if (path === "/api/public/session/join") return json({
+      user: { id: "guest-1", displayName: "Scout" },
+      session: { id: "public-session", name: "Public", role: "publicGuest", accessMode: "public", canSuggest: true, canWrite: false }
+    });
+    if (path === "/api/public/state") return json({
+      1: { id: 1, kind: "normal", respawnAt: Date.now() + 45 * 60_000, respawnMinutes: 75 }
+    });
+    if (path === "/api/public/suggestions") {
+      suggestions.push(JSON.parse(options.body));
+      return json({ id: suggestions.length });
+    }
+    throw new Error(`Unexpected public suggestion request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+  app.document.querySelector('[data-tracker="normal"]').click();
+  await settle();
+
+  app.document.querySelector("#killBoss").click();
+  await settle();
+  assert.equal(suggestions.at(-1).kind, "kill_time");
+  assert.equal(suggestions.at(-1).recordId, "1");
+
+  const stage = app.document.querySelector("#mapStage");
+  stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 });
+  assert.equal(app.document.querySelector("#editNextSpawn").disabled, false);
+  app.document.querySelector("#editNextSpawn").click();
+  assert.equal(app.document.querySelector("#editSpawnOverlay").disabled, true);
+  stage.dispatchEvent(Object.assign(new app.window.Event("click", { bubbles: true }), { clientX: 120, clientY: 40 }));
+  await settle();
+
+  assert.equal(suggestions.at(-1).kind, "next_spawn");
+  assert.equal(suggestions.at(-1).recordId, "1");
+  assert.equal(suggestions.at(-1).payload.kind, "next-spawn");
+  assert.equal(suggestions.at(-1).payload.bossId, 1);
+  assert.equal(suggestions.at(-1).payload.points.length, 1);
+});
+
+test("public guests can suggest Elite locations and dungeon timers", async () => {
+  const suggestions = [];
+  const app = await mount({ url: "http://localhost:8787/?public=public-code", respond: async (path, options = {}) => {
+    if (path === "/api/public/session/join") return json({
+      user: { id: "guest-1", displayName: "Scout" },
+      session: { id: "public-session", name: "Public", role: "publicGuest", accessMode: "public", canSuggest: true, canWrite: false }
+    });
+    if (path === "/api/public/state") return json({
+      "elite:laslan": { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: Date.now() + 45 * 60_000, respawnMinutes: 240, lastLocationId: 1 }
+    });
+    if (path === "/api/public/suggestions") {
+      suggestions.push(JSON.parse(options.body));
+      return json({ id: suggestions.length });
+    }
+    throw new Error(`Unexpected public Elite suggestion request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#killElite").textContent.trim(), "Suggest Elite defeated now");
+  app.document.querySelector('#markers [data-id="2"]').click();
+  await settle();
+  assert.equal(suggestions.at(-1).kind, "location");
+  assert.equal(suggestions.at(-1).recordId, "elite:laslan");
+  assert.equal(suggestions.at(-1).payload.lastLocationId, 2);
+
+  app.document.querySelector("#killElite").click();
+  await settle();
+  assert.equal(suggestions.at(-1).kind, "kill_time");
+  assert.equal(suggestions.at(-1).recordId, "elite:laslan");
+
+  app.document.querySelector('[data-tracker="dungeon"]').click();
+  assert.equal(app.document.querySelector("#killBoss").textContent.trim(), "Suggest dungeon defeated now");
+  app.document.querySelector("#killBoss").click();
+  await settle();
+  assert.equal(suggestions.at(-1).kind, "kill_time");
+  assert.equal(suggestions.at(-1).recordId, "101");
+});
+
+test("public owners see and resolve selected timer suggestions", async () => {
+  let suggestions = [{
+    id: "s1",
+    kind: "location",
+    recordId: "elite:laslan",
+    timerRespawnAt: 123456,
+    payload: { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 123456, respawnMinutes: 240, lastLocationId: 2 },
+    actor: { displayName: "Scout" }
+  }];
+  const app = await mount({ respond: async (path, options = {}) => {
+    if (path === "/api/me") return json({
+      user: profile("owner"),
+      session: { id: "public-session", name: "Public", role: "owner", accessMode: "public" }
+    });
+    if (path === "/api/state") return json({
+      "elite:laslan": { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 123456, respawnMinutes: 240, lastLocationId: 1 }
+    });
+    if (path === "/api/session/suggestions") return json({ items: suggestions });
+    if (path === "/api/session/suggestions/s1/accept") {
+      suggestions = [];
+      return json({ id: "s1", status: "accepted", payload: { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 123456, respawnMinutes: 240, lastLocationId: 2 } });
+    }
+    throw new Error(`Unexpected owner suggestion request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#suggestionAlert").hidden, false);
+  assert.equal(app.document.querySelector("#suggestionAlert b").textContent, "1");
+  assert.equal(app.document.querySelector("#suggestionsPanel").hidden, false);
+  assert.match(app.document.querySelector("#suggestionsPanel").textContent, /Guest suggestions for Laslan Elite/);
+  assert.match(app.document.querySelector("#suggestionsPanel").textContent, /Scout: location/);
+  app.document.querySelector('#suggestionsPanel [data-action="accept"]').click();
+  await settle();
+  assert.equal(app.document.querySelector("#suggestionsPanel").hidden, false);
+  assert.match(app.document.querySelector("#suggestionsPanel").textContent, /No pending suggestions/);
+  assert.equal(app.document.querySelector("#suggestionAlert").hidden, true);
+});
+
+test("public owners can rename the session with a 16 character label", async () => {
+  const app = await mount({ respond: async (path, options = {}) => {
+    if (path === "/api/me") return json({
+      user: profile("owner"),
+      session: { id: "public-session", name: "Public", role: "owner", accessMode: "public" }
+    });
+    if (path === "/api/state") return json({});
+    if (path === "/api/session/suggestions") return json({ items: [] });
+    if (path === "/api/session") return json({ id: "public-session", name: JSON.parse(options.body).name, accessMode: "public" });
+    throw new Error(`Unexpected public rename request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  app.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(app.document.querySelector("#publicSessionNameForm").hidden, false);
+  app.document.querySelector("#publicSessionName").value = "ServerCommunityLong";
+  app.document.querySelector("#publicSessionNameForm").dispatchEvent(new app.window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+
+  assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/session").options.body).name, "ServerCommunityL");
+  assert.equal(app.document.querySelector("#sessionLabel").textContent, "ServerCommunityL");
 });
 
 test("lets a signed-in user edit their in-game alias", async () => {

@@ -35,7 +35,8 @@
       <p class="eyebrow">Choose your shared record</p>
       <h1 id="setupTitle">Set up a session</h1>
       <p>Create a personal session or join one using an invite that remains valid until its owner rotates it.</p>
-      <button id="createSession" class="discord-login" type="button">Create personal session</button>
+      <button id="createSession" class="discord-login" type="button">Create private session</button>
+      <button id="createPublicSession" class="guest-login" type="button">Create public session</button>
       <div class="auth-divider"><span>or</span></div>
       <form id="joinForm" class="join-form">
         <label for="joinCode">Invite code</label>
@@ -56,6 +57,7 @@
           <svg class="tl-mark" viewBox="0 0 80 80" aria-hidden="true"><path d="M12 17h56M40 17v47M20 30l20 34 20-34M26 30h28" /></svg>
           <span><small>Throne and Liberty</small><strong>Boss Tracker</strong></span>
         </a>
+        <button id="changesToggle" class="changes-toggle" type="button">Latest changes</button>
         <div class="top-actions">
           <label class="spawn-alert-scope" for="spawnAlertScope"><span>10m alerts</span>
             <select id="spawnAlertScope" aria-label="Ten minute spawn alert scope">
@@ -74,6 +76,7 @@
             </section>
           </div>
           <button id="manualRefresh" class="manual-refresh" type="button" title="Refresh shared timers now">↻ <span>Refresh</span></button>
+          <button id="suggestionAlert" class="manual-refresh suggestion-alert" type="button" hidden>Suggestions <b>0</b></button>
           <button id="historyToggle" class="manual-refresh" type="button">History</button>
           <button id="helpToggle" class="manual-refresh" type="button">Help</button>
           <div class="user-profile">
@@ -91,12 +94,6 @@
       <main id="appShell" class="app-shell">
         <section id="imminentSpawnDialog" class="imminent-spawn-dialog" role="status" aria-live="polite" hidden></section>
         <section class="map-viewport" id="mapViewport" aria-label="Boss map">
-          <div id="mapSearch" class="map-search">
-            <label for="locationSearch">Find a location</label>
-            <input id="locationSearch" type="search" list="locationOptions" autocomplete="off" placeholder="Search all territories" />
-            <datalist id="locationOptions"></datalist>
-            <p id="mapMessage" role="status" aria-live="polite"></p>
-          </div>
           <div id="mapError" class="map-error" role="alert" hidden>Map image unavailable. Timers and location controls are still safe to use.</div>
           <div class="map-stage" id="mapStage">
             <img id="mapImage" src="./assets/regions/laslan.png" alt="Laslan boss map" draggable="false" />
@@ -111,8 +108,9 @@
             <button id="toggleSpawnOverlay" aria-label="Hide approximate boss locations" aria-pressed="true" title="Toggle approximate boss locations">☠</button>
           </div>
           <div id="overlayEditor" class="overlay-editor">
-            <button id="editSpawnOverlay" type="button" aria-pressed="false">Edit locations</button>
-            <button id="restoreSpawnOverlay" type="button" hidden>Restore defaults</button>
+            <button id="editSpawnOverlay" type="button" aria-pressed="false">Add custom boss locations</button>
+            <button id="editNextSpawn" type="button" aria-pressed="false">Add next spawn pins</button>
+            <button id="restoreSpawnOverlay" type="button" hidden>Clear locations</button>
           </div>
           <div id="mapLegend" class="legend" aria-label="Map legend">
             <span><i class="legend-dot elite"></i> Last Elite location</span>
@@ -132,9 +130,9 @@
 
           <section id="eliteView" class="elite-view">
             <header class="elite-intro">
-              <div><p class="eyebrow">Confirmed cycle</p><h2>One Elite per territory</h2></div>
+              <div><p class="eyebrow">Territory timers</p><h2>One Elite per territory</h2></div>
               <strong>04:00:00</strong>
-              <p>The next Elite can use any boss location inside its territory. Locations are approximate and the spawn is random.</p>
+              <p>Laslan and Stonegard keep the confirmed 4 hour cycle. Talandre and Nix start at 4 hours, but your group can edit the estimate.</p>
             </header>
             <div id="eliteCards" class="elite-cards" aria-label="Elite territory timers"></div>
             <section class="elite-control" aria-live="polite">
@@ -142,8 +140,13 @@
                 <div class="elite-sigil" aria-hidden="true">✦</div>
                 <div><p class="eyebrow">Selected territory</p><h2 id="eliteName">Laslan Elite</h2><p id="eliteStatus" class="status unknown">Unknown</p></div>
               </div>
-              <time id="eliteCountdown" class="hero-countdown">--:--:--</time>
-              <div class="confirmed-rule"><span>Confirmed</span><strong>4 hour respawn after defeat</strong></div>
+              <div class="normal-timer-row">
+                <time id="eliteCountdown" class="normal-countdown">--:--:--</time>
+                <label for="eliteMinutes">Estimate
+                  <span><input id="eliteMinutes" type="number" min="1" max="1440" step="5" value="240" /><b>min</b></span>
+                </label>
+              </div>
+              <div class="confirmed-rule"><span id="eliteRuleBadge">Confirmed</span><strong id="eliteRuleText">4 hour respawn after defeat</strong></div>
               <label class="location-field" for="eliteLocation">Last known boss location
                 <select id="eliteLocation"></select>
               </label>
@@ -151,6 +154,7 @@
               <p class="rotation-note">This is the last sighting. The next Elite may rotate to another boss location.</p>
               <button id="killElite" class="primary-action elite-action" type="button"><span>Mark Elite defeated</span></button>
               <div class="secondary-actions">
+                <button id="estimateElite" type="button">Mark estimated</button>
                 <button id="editEliteTime" type="button">Enter kill time</button>
                 <button id="resetElite" type="button">Reset Elite</button>
               </div>
@@ -183,7 +187,7 @@
                   <span><input id="normalMinutes" type="number" min="75" max="180" step="5" value="75" /><b>min</b></span>
                 </label>
               </div>
-              <p class="uncertain-rule">Estimated 75 minute to 3 hour respawn — not confirmed</p>
+              <p id="timerRule" class="uncertain-rule">Estimated 75 minute to 3 hour respawn — not confirmed</p>
               <p id="respawnTime" class="respawn-time">No kill time recorded</p>
               <button id="killBoss" class="primary-action" type="button"><span>Mark boss defeated</span></button>
               <div class="secondary-actions normal-actions">
@@ -201,9 +205,10 @@
               <ol id="bossList"></ol>
             </section>
           </section>
+          <section id="suggestionsPanel" class="suggestions-panel" hidden></section>
         </aside>
       </main>
-      <footer class="app-footer">Made by Muraji</footer>
+      <footer class="app-footer"></footer>
     </div>
 
     <dialog id="sessionPanel" class="management-dialog">
@@ -211,8 +216,15 @@
       <section id="ownerPanel" hidden>
         <p class="eyebrow">Owner controls</p>
         <h2>Manage session</h2>
+        <form id="publicSessionNameForm" class="alias-form public-session-name" hidden>
+          <input id="publicSessionName" maxlength="16" placeholder="Session name" aria-label="Public session name" />
+          <button type="submit">Save</button>
+        </form>
         <div class="invite-actions"><button id="generateInvite" type="button">Generate invite link</button><button id="copyInvite" type="button" hidden>Copy link</button></div>
         <output id="inviteLink" class="invite-link"></output>
+        <div id="publicAccessControls" class="invite-actions" hidden><button id="generatePublicAccess" type="button">Generate public link + PIN</button><button id="copyPublicAccess" type="button" hidden>Copy public link</button></div>
+        <output id="publicAccessLink" class="invite-link"></output>
+        <output id="publicAccessPin" class="invite-link"></output>
         <button id="deleteSession" class="danger-button" type="button">Delete session</button>
       </section>
       <section id="memberPanel" hidden>
@@ -258,6 +270,24 @@
       </form>
     </dialog>
 
+    <dialog id="changesDialog" class="help-dialog" aria-labelledby="changesTitle">
+      <div class="help-dialog-content">
+        <p class="eyebrow">Application updates</p>
+        <h2 id="changesTitle">Latest changes</h2>
+        <article>
+          <ul class="changes-list">
+            <li>Public sessions can be joined without Discord through link or PIN.</li>
+            <li>Public guests can suggest timers, Elite locations, dungeons, and next-spawn pins.</li>
+            <li>Owners see pending suggestions on the selected timer and in the top suggestion alert.</li>
+            <li>Public guests and public sessions can now be renamed with short local labels.</li>
+          </ul>
+        </article>
+        <div class="dialog-actions">
+          <button id="changesClose" class="dialog-primary" type="button">Close</button>
+        </div>
+      </div>
+    </dialog>
+
     <dialog id="helpDialog" class="help-dialog" aria-labelledby="helpStepTitle">
       <div class="help-dialog-content">
         <p class="eyebrow">Boss Tracker guide</p>
@@ -292,7 +322,7 @@
         <p id="timeDialogText">The next appearance will be calculated from this time.</p>
         <label for="respawnInput">Defeated at</label>
         <input id="respawnInput" type="datetime-local" required />
-        <label id="estimatedTimeLabel" class="check-row" for="estimatedTime" hidden><input id="estimatedTime" type="checkbox" /> Estimated time</label>
+        <label id="estimatedTimeLabel" class="check-row" for="estimatedTime" hidden><input id="estimatedTime" type="checkbox" /><span>Estimated time</span></label>
         <div class="dialog-actions">
           <button value="cancel">Cancel</button>
           <button id="saveTime" value="default" class="dialog-primary">Save time</button>

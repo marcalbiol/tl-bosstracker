@@ -32,6 +32,29 @@ test("invite expiry migration adds revocable 24 hour invite metadata", () => {
   assert.match(sql, /ALTER TABLE boss_sessions ADD COLUMN invite_generation INTEGER NOT NULL DEFAULT 0/i);
 });
 
+test("public session migration adds anonymous access and suggestions", () => {
+  const path = new URL("./migrations/0006_public_sessions.sql", import.meta.url);
+  assert.equal(existsSync(path), true, "0006 public sessions migration must exist");
+  const sql = readFileSync(path, "utf8");
+  assert.match(sql, /ALTER TABLE boss_sessions ADD COLUMN access_mode TEXT NOT NULL DEFAULT 'private'/i);
+  assert.match(sql, /CHECK\s*\(access_mode IN \('private',\s*'public'\)\)/i);
+  assert.match(sql, /public_link_hash TEXT/i);
+  assert.match(sql, /public_pin_hash TEXT/i);
+  assert.match(sql, /CREATE UNIQUE INDEX boss_sessions_public_link_hash/i);
+  assert.match(sql, /CREATE UNIQUE INDEX boss_sessions_public_pin_hash/i);
+  assert.match(sql, /CREATE TABLE public_session_guests/i);
+  assert.match(sql, /CREATE TABLE session_suggestions/i);
+  assert.match(sql, /UNIQUE\s*\(session_id,\s*guest_id,\s*record_id,\s*timer_respawn_at,\s*kind,\s*status\)/i);
+});
+
+test("location suggestion migration separates timer and pin suggestions", () => {
+  const path = new URL("./migrations/0007_location_suggestions.sql", import.meta.url);
+  assert.equal(existsSync(path), true, "0007 location suggestions migration must exist");
+  const sql = readFileSync(path, "utf8");
+  assert.match(sql, /CHECK\s*\(kind IN \('kill_time',\s*'next_spawn',\s*'location'\)\)/i);
+  assert.match(sql, /INSERT INTO session_suggestions_new SELECT \* FROM session_suggestions/i);
+});
+
 test("Wrangler schedules daily expiry cleanup and contains no secret values", () => {
   const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
   assert.match(config, /"crons"\s*:\s*\[\s*"0 0 \* \* \*"\s*\]/);
