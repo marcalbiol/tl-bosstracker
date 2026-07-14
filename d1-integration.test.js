@@ -160,6 +160,26 @@ test("invites overwrite current Discord sessions", async (t) => {
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM boss_sessions WHERE id='s1'"), 0);
 });
 
+test("session members are visible after joining another session", async (t) => {
+  const db = await harness(t);
+  await user(db, "100");
+  const memberToken = await user(db, "200");
+  await user(db, "300");
+  await session(db);
+  await db.prepare("INSERT INTO session_members (user_id,session_id,can_write,joined_at) VALUES ('200','s1',1,1)").run();
+  await session(db, { id: "s2", owner: "300", invite: "target" });
+
+  let response = await worker.fetch(apiRequest("/api/session/join", memberToken, { method: "POST", body: { code: "target" } }), env(db));
+  assert.equal(response.status, 200);
+
+  response = await worker.fetch(apiRequest("/api/session/members", memberToken), env(db));
+  assert.equal(response.status, 200);
+  const { members } = await response.json();
+  assert.equal(members.length, 2);
+  assert.equal(members.some(({ id, role }) => id === "300" && role === "owner"), true);
+  assert.equal(members.some(({ id, role }) => id === "200" && role === "reader"), true);
+});
+
 test("a stale writer cannot mutate or audit after demotion", async (t) => {
   const db = await harness(t);
   await user(db, "100");

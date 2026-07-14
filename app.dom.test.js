@@ -325,6 +325,39 @@ test("an invite replaces the current session without a second confirmation", asy
   assert.equal(app.document.querySelector("#sessionLabel").textContent, "Indomitable");
 });
 
+test("joining another session replaces a previous owner session and shows the current members", async () => {
+  let joined = false;
+  const targetMembers = [
+    { ...profile("target-owner"), role: "owner", canWrite: true },
+    { ...profile("target-member"), role: "reader", canWrite: false }
+  ];
+  const app = await mount({ url: "http://localhost:8787/?join=target-code", respond: async (path, options = {}) => {
+    if (path === "/api/me") return joined
+      ? json({ user: profile("owner"), session: { id: "target", name: "Target Squad", role: "reader" } })
+      : json({ user: profile("owner"), session: { id: "old", name: "Old Squad", role: "owner", inviteExpiresAt: Date.now() + 60_000, inviteGeneration: 1 } });
+    if (path === "/api/state") return json({});
+    if (path === "/api/session/join") {
+      joined = true;
+      return json({});
+    }
+    if (path === "/api/session/members") return json({ members: targetMembers });
+    throw new Error(`Unexpected session-replace request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  app.document.querySelector("#confirmInviteJoin").click();
+  await settle();
+  assert.equal(app.document.querySelector("#sessionRole").textContent, "reader");
+
+  app.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(app.document.querySelector("#memberSessionName").textContent, "Target Squad");
+  assert.equal(app.requests.some(({ path }) => path === "/api/session/members"), true);
+  assert.equal(app.document.querySelectorAll("#memberList article").length, 2);
+  assert.match(app.document.querySelector("#memberList").textContent, /target-owner/);
+  assert.match(app.document.querySelector("#memberList").textContent, /target-member/);
+});
+
 test("runs create and accepts query-prefilled join setup without legacy claim", async () => {
   const respond = async (path, options = {}) => {
     if (path === "/api/me") return json({ user: profile("new-user"), session: null });
@@ -370,11 +403,13 @@ test("lets a signed-in user edit their in-game alias", async () => {
   assert.match(app.document.querySelector("#userDisplayName").textContent, /Muraji/);
 });
 
-async function mountRole(role, extraRespond = async () => json({})) {
+async function mountRole(role, extraRespond = null) {
   return mount({ respond: async (path, options, requests) => {
     if (path === "/api/me") return json(active(role));
     if (path === "/api/state") return options.method === "PATCH" ? json(JSON.parse(options.body)) : json({});
-    return extraRespond(path, options, requests);
+    if (extraRespond) return extraRespond(path, options, requests);
+    if (path === "/api/session/members") return json({ members: [{ ...profile("owner"), role: "owner", canWrite: true }, { ...profile(role), role, canWrite: role !== "reader" }] });
+    return json({});
   } });
 }
 
@@ -384,16 +419,18 @@ test("enforces reader, writer, and owner controls and runs owner member actions"
   assert.equal(reader.document.querySelector("#killBoss").disabled, true);
   assert.equal(reader.document.querySelector("#editSpawnOverlay").disabled, true);
   reader.document.querySelector("#switchSession").click();
+  await settle();
   assert.equal(reader.document.querySelector("#ownerPanel").hidden, true);
-  assert.equal(reader.requests.some(({ path }) => path === "/api/session/members"), false);
+  assert.equal(reader.requests.some(({ path }) => path === "/api/session/members"), true);
 
   const writer = await mountRole("writer");
   await writer.module.appReady;
   assert.equal(writer.document.querySelector("#killBoss").disabled, false);
   writer.document.querySelector("#switchSession").click();
+  await settle();
   assert.equal(writer.document.querySelector("#ownerPanel").hidden, true);
   assert.equal(writer.document.querySelector("#memberPanel").hidden, false);
-  assert.equal(writer.requests.some(({ path }) => path === "/api/session/members"), false);
+  assert.equal(writer.requests.some(({ path }) => path === "/api/session/members"), true);
 
   const members = [
     { ...profile("owner"), role: "owner", canWrite: true },
@@ -448,6 +485,35 @@ test("restores a still-current owner invite after reloading", async () => {
   await settle();
   assert.equal(reloaded.document.querySelector("#inviteLink").value, "https://example.test/?join=persisted");
   assert.equal(reloaded.document.querySelector("#copyInvite").hidden, false);
+});
+
+test("keeps a still-current owner invite after logout and login", async () => {
+  const storage = memoryStorage();
+  const expiresAt = Date.now() + 60_000;
+  const ownerState = { user: profile("owner"), session: { id: "shared", name: "Shared", role: "owner", inviteExpiresAt: expiresAt, inviteGeneration: 4 } };
+  const first = await mount({ storage, respond: async (path, options = {}) => {
+    if (path === "/api/me") return json(ownerState);
+    if (path === "/api/state") return json({});
+    if (path === "/api/session/members") return json({ members: [] });
+    if (path === "/api/session/invite") return json({ url: "https://example.test/?join=persisted", expiresAt, generation: 4 });
+    if (path === "/api/auth" && options.method === "DELETE") return json({});
+    throw new Error(`Unexpected logout invite request: ${options.method || "GET"} ${path}`);
+  } });
+  await first.module.appReady;
+  first.document.querySelector("#switchSession").click();
+  first.document.querySelector("#generateInvite").click();
+  await settle();
+
+  first.document.querySelector("#logout").click();
+  await settle();
+  assert.match(storage.getItem("tl-boss-tracker-invite-v1:owner:shared"), /persisted/);
+
+  const returned = await mount({ storage, respond: async (path) => path === "/api/me" ? json(ownerState) : path === "/api/state" ? json({}) : json({ members: [] }) });
+  await returned.module.appReady;
+  returned.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(returned.document.querySelector("#inviteLink").value, "https://example.test/?join=persisted");
+  assert.equal(returned.document.querySelector("#copyInvite").hidden, false);
 });
 
 test("renders sanitized paginated history once while load-more is busy", async () => {

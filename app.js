@@ -111,7 +111,7 @@ const elements = {
   nextTitle: $("#nextTitle"), nextBosses: $("#nextBosses"), listTitle: $("#listTitle"), bossCount: $("#bossCount"), bossList: $("#bossList"),
   notificationToggle: $("#notificationToggle"), notificationPanel: $("#notificationPanel"), notificationCount: $("#notificationCount"), notificationList: $("#notificationList"),
   spawnAlertScope: $("#spawnAlertScope"), imminentSpawnDialog: $("#imminentSpawnDialog"),
-  manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), aliasForm: $("#aliasForm"), aliasInput: $("#aliasInput"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), memberSessionName: $("#memberSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), helpToggle: $("#helpToggle"), helpDialog: $("#helpDialog"), helpStepTitle: $("#helpStepTitle"), helpProgress: $("#helpProgress"), helpBack: $("#helpBack"), helpNext: $("#helpNext"), helpClose: $("#helpClose"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
+  manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), aliasForm: $("#aliasForm"), aliasInput: $("#aliasInput"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), membersPanel: $("#membersPanel"), memberSessionName: $("#memberSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), helpToggle: $("#helpToggle"), helpDialog: $("#helpDialog"), helpStepTitle: $("#helpStepTitle"), helpProgress: $("#helpProgress"), helpBack: $("#helpBack"), helpNext: $("#helpNext"), helpClose: $("#helpClose"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
   respawnInput: $("#respawnInput"), estimatedTime: $("#estimatedTime"), estimatedTimeLabel: $("#estimatedTimeLabel"), toast: $("#toast")
 };
 elements.locationOptions.innerHTML = ZONES.map(({ name }) => `<option value="${name}"></option>`).join("");
@@ -143,7 +143,14 @@ function cacheConfirmedState() {
   if (activeCacheKey) localStorage.setItem(activeCacheKey, JSON.stringify(confirmedState));
 }
 
-function clearSharedState() {
+function resetSessionPanels() {
+  elements.membersPanel.hidden = true;
+  elements.memberList.replaceChildren();
+  elements.historyList.replaceChildren();
+  elements.loadMoreHistory.hidden = true;
+}
+
+function clearSharedState({ keepInvite = false } = {}) {
   const storedInviteKey = inviteStorageKey();
   sharedStateRequests.invalidate();
   inviteRequests.invalidate();
@@ -160,9 +167,10 @@ function clearSharedState() {
   elements.inviteLink.textContent = "";
   elements.copyInvite.hidden = true;
   elements.generateInvite.disabled = false;
-  if (storedInviteKey) localStorage.removeItem(storedInviteKey);
+  if (storedInviteKey && !keepInvite) localStorage.removeItem(storedInviteKey);
   elements.loadMoreHistory.disabled = false;
   historyCursor = null;
+  resetSessionPanels();
 }
 
 function showStoredInvite() {
@@ -257,8 +265,8 @@ function stopTracker() {
   });
 }
 
-function showLogin(message = "") {
-  clearSharedState();
+function showLogin(message = "", options = {}) {
+  clearSharedState(options);
   currentUser = null;
   activeSession = null;
   capabilities = getRoleCapabilities("shared");
@@ -685,10 +693,24 @@ async function checkAuth() {
 }
 
 async function refreshMe() {
+  const previousSessionId = activeSession?.id;
   try {
     const result = await api("/api/me", { cache: "no-store" });
     currentUser = result.user;
     activeSession = result.session;
+    if (previousSessionId !== activeSession?.id) {
+      inviteRequests.invalidate();
+      inviteBusy = false;
+      elements.inviteLink.value = "";
+      elements.inviteLink.textContent = "";
+      elements.copyInvite.hidden = true;
+      elements.generateInvite.disabled = false;
+      historyRequests.invalidate();
+      historyLoading = false;
+      elements.loadMoreHistory.disabled = false;
+      historyCursor = null;
+      resetSessionPanels();
+    }
     if (hasInviteCode()) {
       localStorage.removeItem(guestModeKey);
       sessionMode = "shared";
@@ -734,7 +756,7 @@ async function logout() {
   } finally {
     localStorage.removeItem(guestModeKey);
     sessionMode = "shared";
-    showLogin(message);
+    showLogin(message, { keepInvite: true });
   }
 }
 
@@ -750,8 +772,11 @@ function profileNode(profile) {
 }
 
 async function loadMembers() {
+  const sessionId = activeSession?.id;
   try {
     const { members } = await api("/api/session/members", { cache: "no-store" });
+    if (!sessionId || activeSession?.id !== sessionId) return;
+    elements.membersPanel.hidden = false;
     elements.memberList.replaceChildren(...members.map((member) => {
       const row = document.createElement("article");
       row.dataset.userId = member.id;
@@ -866,7 +891,7 @@ elements.switchSession.addEventListener("click", () => {
   elements.memberSessionName.textContent = activeSession.name;
   showStoredInvite();
   elements.sessionPanel.showModal();
-  if (capabilities.isOwner) loadMembers();
+  loadMembers();
 });
 
 elements.createSession.addEventListener("click", () => completeSetup("/api/sessions"));

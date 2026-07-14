@@ -519,7 +519,7 @@ async function joinSession(request, env) {
 
 async function listMembers(request, env) {
   const context = requireAuth(await authContext(request, env));
-  requireOwner(context);
+  requireMember(context);
   const { results } = await env.DB.prepare(`
     SELECT u.id AS user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias, m.can_write
     FROM session_members m JOIN discord_users u ON u.id = m.user_id

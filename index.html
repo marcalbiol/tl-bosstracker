@@ -213,8 +213,6 @@
         <h2>Manage session</h2>
         <div class="invite-actions"><button id="generateInvite" type="button">Generate invite link</button><button id="copyInvite" type="button" hidden>Copy link</button></div>
         <output id="inviteLink" class="invite-link"></output>
-        <h3>Members</h3>
-        <div id="memberList" class="member-list"></div>
         <button id="deleteSession" class="danger-button" type="button">Delete session</button>
       </section>
       <section id="memberPanel" hidden>
@@ -222,6 +220,10 @@
         <h2 id="memberSessionName">Session</h2>
         <p>Your changes and access follow your assigned role.</p>
         <button id="leaveSession" class="danger-button" type="button">Leave session</button>
+      </section>
+      <section id="membersPanel" hidden>
+        <h3>Members</h3>
+        <div id="memberList" class="member-list"></div>
       </section>
     </dialog>
 
