@@ -35,7 +35,7 @@ test("invite expiry migration adds revocable 24 hour invite metadata", () => {
 test("Wrangler schedules daily expiry cleanup and contains no secret values", () => {
   const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
   assert.match(config, /"crons"\s*:\s*\[\s*"0 0 \* \* \*"\s*\]/);
-  assert.match(config, /"APP_ORIGIN"\s*:\s*"https:\/\/tnl-bosstracker\.mvrk-dev\.workers\.dev"/);
+  assert.match(config, /"APP_ORIGIN"\s*:\s*"https:\/\/tnlbosstracker\.com"/);
   assert.match(config, /"run_worker_first"\s*:\s*true/);
   assert.doesNotMatch(config, /DISCORD_CLIENT_SECRET|SESSION_SECRET/);
 });

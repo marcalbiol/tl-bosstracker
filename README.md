@@ -3,7 +3,7 @@
 TL Boss Tracker is a shared respawn tracker for *Throne and Liberty*. It covers Elite territories, normal open-world bosses, and dungeon bosses in a map-driven interface.
 
 <p align="center">
-  <a href="https://tnl-bosstracker.mvrk-dev.workers.dev/"><strong>Open the live tracker</strong></a>
+  <a href="https://tnlbosstracker.com/"><strong>Open the live tracker</strong></a>
 </p>
 
 <p align="center">
