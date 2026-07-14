@@ -405,24 +405,53 @@ async function joinSession(request, env) {
   requireOrigin(request);
   const body = await readJson(request);
   if (typeof body.code !== "string" || !body.code || body.code.length > 256) throw new HttpError(400, "Invalid invite code");
-  if (body.replaceCurrent !== undefined && typeof body.replaceCurrent !== "boolean") throw new HttpError(400, "Invalid request");
   const inviteHash = hashToken(body.code);
   const now = Date.now();
   const target = await env.DB.prepare(`SELECT id, name FROM boss_sessions
     WHERE invite_hash = ?1 AND invite_expires_at > ?2`).bind(inviteHash, now).first();
   if (!target) throw new HttpError(404, "Invite not found");
   if (context.session_id === target.id) return json(sessionBody(context));
-  if (context.session_id && isOwner(context)) throw new HttpError(409, "Leave or delete your owned session first", {
-    code: "OWNED_SESSION_BLOCKS_SWITCH",
-    currentSession: { id: context.session_id, name: context.session_name },
-    targetSession: target
-  });
-  if (context.session_id && !body.replaceCurrent) throw new HttpError(409, "Session switch confirmation required", {
-    code: "SESSION_SWITCH_REQUIRED",
-    currentSession: { id: context.session_id, name: context.session_name },
-    targetSession: target
-  });
   const meta = operationMetadata(request, env);
+  if (context.session_id && isOwner(context)) {
+    const sourceId = context.session_id;
+    const results = await env.DB.batch([
+      env.DB.prepare(`
+        DELETE FROM boss_sessions
+        WHERE id = ?1 AND owner_user_id = ?2
+          AND EXISTS (SELECT 1 FROM session_members WHERE user_id = ?2 AND session_id = ?1)
+          AND EXISTS (SELECT 1 FROM boss_sessions WHERE invite_hash = ?3 AND invite_expires_at > ?4)
+      `).bind(sourceId, context.user_id, inviteHash, now),
+      env.DB.prepare(`
+        INSERT INTO session_members (user_id, session_id, can_write, joined_at)
+        SELECT ?1, id, 0, ?2 FROM boss_sessions
+        WHERE invite_hash = ?3 AND invite_expires_at > ?2
+          AND NOT EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?4 AND owner_user_id = ?1)
+        RETURNING session_id
+      `).bind(context.user_id, now, inviteHash, sourceId),
+      env.DB.prepare(`
+        INSERT INTO session_audit_log
+          (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
+        SELECT b.id, ?1, NULL, 'member_joined', ?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+        FROM boss_sessions b JOIN session_members m ON m.session_id = b.id AND m.user_id = ?1
+        WHERE b.invite_hash = ?9 AND b.invite_expires_at > ?3
+      `).bind(context.user_id, JSON.stringify({ canWrite: false }), now,
+        meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId, inviteHash),
+      env.DB.prepare(`
+        UPDATE boss_sessions SET last_write_at = ?2
+        WHERE invite_hash = ?3 AND invite_expires_at > ?2 AND EXISTS (
+          SELECT 1 FROM session_members WHERE user_id = ?1 AND session_id = boss_sessions.id
+        )
+      `).bind(context.user_id, now, inviteHash),
+      env.DB.prepare(`
+        SELECT b.id, b.name FROM boss_sessions b JOIN session_members m ON m.session_id = b.id
+        WHERE m.user_id = ?1 AND b.invite_hash = ?2 AND b.invite_expires_at > ?3
+      `).bind(context.user_id, inviteHash, now)
+    ]);
+    if (changeCount(results[0]) === 0 || changeCount(results[1]) === 0) throw new HttpError(404, "Invite not found");
+    const joined = batchRow(results[4]);
+    if (!joined) throw new Error("Owned session overwrite guard mismatch");
+    return json({ id: joined.id, name: joined.name, role: "reader", canWrite: false, isOwner: false, lastWriteAt: now });
+  }
   if (context.session_id) {
     const sourceId = context.session_id;
     const results = await env.DB.batch([

@@ -97,7 +97,6 @@ const historyRequests = createRequestGate();
 let sharedStateReady = sessionMode === "guest";
 let sharedStateBusy = false;
 let inviteBusy = false;
-let inviteReplaceCurrent = false;
 let historyLoading = false;
 
 const $ = (selector) => document.querySelector(selector);
@@ -288,7 +287,6 @@ function openInviteDialog() {
   const invite = inviteCodeFromUrl();
   if (!invite) return;
   elements.joinCode.value = invite;
-  inviteReplaceCurrent = false;
   elements.inviteDialogText.textContent = "Do you want to join this session now? You can still create your own session or use another invite if you cancel.";
   elements.confirmInviteJoin.textContent = "Accept";
   elements.confirmInviteJoin.disabled = false;
@@ -723,19 +721,6 @@ async function completeSetup(path, body) {
     }
     await refreshMe();
   } catch (error) {
-    if (path === "/api/session/join" && error?.body?.code === "SESSION_SWITCH_REQUIRED") {
-      inviteReplaceCurrent = true;
-      elements.inviteDialogText.textContent = `Switch from ${error.body.currentSession.name} to ${error.body.targetSession.name}?`;
-      elements.confirmInviteJoin.textContent = "Switch session";
-      elements.inviteDialog.showModal();
-      return;
-    }
-    if (path === "/api/session/join" && error?.body?.code === "OWNED_SESSION_BLOCKS_SWITCH") {
-      elements.inviteDialogText.textContent = `You own ${error.body.currentSession.name}. Delete or transfer it before joining ${error.body.targetSession.name}.`;
-      elements.confirmInviteJoin.disabled = true;
-      elements.inviteDialog.showModal();
-      return;
-    }
     await handleApiFailure(error, "setup");
   }
 }
@@ -897,7 +882,7 @@ elements.confirmInviteJoin.addEventListener("click", async () => {
     return;
   }
   elements.inviteDialog.close();
-  await completeSetup("/api/session/join", { code: elements.joinCode.value.trim(), ...(inviteReplaceCurrent ? { replaceCurrent: true } : {}) });
+  await completeSetup("/api/session/join", { code: elements.joinCode.value.trim() });
 });
 elements.cancelInviteJoin.addEventListener("click", async () => {
   clearInviteFromUrl();
