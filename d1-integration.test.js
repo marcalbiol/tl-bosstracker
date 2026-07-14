@@ -34,8 +34,7 @@ const env = (DB) => ({
   APP_ORIGIN: origin,
   DISCORD_CLIENT_ID: "client",
   DISCORD_CLIENT_SECRET: "provider-secret",
-  SESSION_SECRET: "session-secret",
-  INITIAL_OWNER_DISCORD_ID: "100"
+  SESSION_SECRET: "session-secret"
 });
 
 const apiRequest = (path, token, options = {}) => new Request(`${origin}${path}`, {
@@ -79,6 +78,28 @@ function raceDb(db, beforeBatch) {
       }
       return db.batch(statements);
     }
+  };
+}
+
+function raceReadDb(db, sqlPart, beforeAll) {
+  let pending = true;
+  return {
+    prepare(sql) {
+      let statement = db.prepare(sql);
+      return {
+        bind(...args) { statement = statement.bind(...args); return this; },
+        first: (...args) => statement.first(...args),
+        run: (...args) => statement.run(...args),
+        async all(...args) {
+          if (pending && sql.includes(sqlPart)) {
+            pending = false;
+            await beforeAll(db);
+          }
+          return statement.all(...args);
+        }
+      };
+    },
+    batch: (statements) => db.batch(statements)
   };
 }
 
@@ -169,6 +190,43 @@ test("a revoked invite cannot join from a stale lookup", async (t) => {
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_members WHERE user_id='200'"), 0);
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_audit_log"), 0);
   assert.equal(await scalar(db, "SELECT last_write_at AS value FROM boss_sessions WHERE id='s1'"), 1_000);
+});
+
+test("revoked membership cannot read stale state or audit data", async (t) => {
+  const db = await harness(t);
+  await user(db, "100");
+  const token = await user(db, "200");
+  await session(db);
+  await db.prepare("INSERT INTO session_members (user_id,session_id,can_write,joined_at) VALUES ('200','s1',0,1)").run();
+  await db.prepare("INSERT INTO session_timers (session_id,record_id,payload,updated_at) VALUES ('s1','1',?1,1)")
+    .bind(JSON.stringify({ id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 })).run();
+  await db.prepare("INSERT INTO session_audit_log (session_id,actor_user_id,action,created_at,ip_hash,country,colo,user_agent,ray_id) VALUES ('s1','100','timer_updated',1,'x','ES','MAD','agent','ray')").run();
+
+  let guarded = raceReadDb(db, "FROM session_timers", (real) => real.prepare("DELETE FROM session_members WHERE user_id='200'").run());
+  let response = await worker.fetch(apiRequest("/api/state", token), env(guarded));
+  assert.deepEqual(await response.json(), {});
+
+  await db.prepare("INSERT INTO session_members (user_id,session_id,can_write,joined_at) VALUES ('200','s1',0,1)").run();
+  guarded = raceReadDb(db, "FROM session_audit_log", (real) => real.prepare("DELETE FROM session_members WHERE user_id='200'").run());
+  response = await worker.fetch(apiRequest("/api/audit", token), env(guarded));
+  assert.deepEqual(await response.json(), { items: [], nextCursor: null });
+});
+
+test("a losing concurrent switch leaves no stale audit or activity writes", async (t) => {
+  const db = await harness(t);
+  await user(db, "100");
+  const token = await user(db, "200");
+  await user(db, "300");
+  await session(db, { lastWrite: 1_000 });
+  await session(db, { id: "s2", owner: "300", invite: "target", lastWrite: 2_000 });
+  await db.prepare("INSERT INTO session_members (user_id,session_id,can_write,joined_at) VALUES ('200','s1',0,1)").run();
+
+  const guarded = raceDb(db, (real) => real.prepare("UPDATE session_members SET session_id='s2' WHERE user_id='200'").run());
+  const response = await worker.fetch(apiRequest("/api/session/join", token, { method: "POST", body: { code: "target", replaceCurrent: true } }), env(guarded));
+  assert.equal(response.status, 404);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_audit_log"), 0);
+  assert.equal(await scalar(db, "SELECT last_write_at AS value FROM boss_sessions WHERE id='s1'"), 1_000);
+  assert.equal(await scalar(db, "SELECT last_write_at AS value FROM boss_sessions WHERE id='s2'"), 2_000);
 });
 
 test("legacy claim endpoint is removed", async (t) => {

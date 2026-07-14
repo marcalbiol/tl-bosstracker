@@ -39,3 +39,15 @@ test("Wrangler schedules daily expiry cleanup and contains no secret values", ()
   assert.match(config, /"run_worker_first"\s*:\s*true/);
   assert.doesNotMatch(config, /DISCORD_CLIENT_SECRET|SESSION_SECRET/);
 });
+
+test("legacy redirects stay aligned with the canonical Worker origin", () => {
+  const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
+  const origin = config.match(/"APP_ORIGIN"\s*:\s*"([^"]+)"/)?.[1];
+  assert.ok(origin, "Wrangler must define APP_ORIGIN");
+
+  const netlify = readFileSync(new URL("./netlify.toml", import.meta.url), "utf8");
+  const fallback = readFileSync(new URL("./netlify-redirect/index.html", import.meta.url), "utf8");
+  assert.ok(netlify.includes(`to = "${origin}/:splat"`));
+  assert.ok(fallback.includes(`href="${origin}/"`));
+  assert.doesNotMatch(`${netlify}\n${fallback}`, /tl-boss-tracker\.mvrk-dev\.workers\.dev/);
+});

@@ -4,13 +4,13 @@ import {
   AUTH_TTL_MS,
   SESSION_COOKIE,
   STATE_COOKIE,
-  createOauthState,
+  createOauthContext,
   hasSameOrigin,
   hashToken,
   parseCookie,
   randomToken,
   validReturnPath,
-  verifyOauthState
+  verifyOauthContext
 } from "./auth-utils.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
@@ -143,11 +143,22 @@ function operationMetadata(request, env) {
 
 const changeCount = (result) => Number(result?.meta?.changes || 0);
 const batchRow = (result) => result?.results?.[0] || null;
+const currentMember = `EXISTS (
+  SELECT 1 FROM session_members current_member
+  WHERE current_member.session_id = ?1 AND current_member.user_id = ?2
+)`;
 const currentWriter = `EXISTS (
   SELECT 1 FROM session_members current_member
   JOIN boss_sessions current_session ON current_session.id = current_member.session_id
   WHERE current_member.user_id = ?2 AND current_member.session_id = ?1
     AND (current_member.can_write = 1 OR current_session.owner_user_id = ?2)
+)`;
+const currentSwitch = `EXISTS (
+  SELECT 1 FROM session_members current_member
+  JOIN boss_sessions source_session ON source_session.id = current_member.session_id
+  JOIN boss_sessions target_session ON target_session.invite_hash = ?4
+  WHERE current_member.session_id = ?1 AND current_member.user_id = ?2
+    AND source_session.owner_user_id != ?2 AND target_session.invite_expires_at > ?3
 )`;
 
 function auditStatement(env, request, context, sessionId, action, recordId, before, after, now) {
@@ -231,23 +242,25 @@ async function startDiscord(request, env) {
   if (!configured(env)) return json({ error: "Authentication unavailable" }, 503);
   const url = new URL(request.url);
   const returnPath = validReturnPath(url.searchParams.get("returnTo"), env.APP_ORIGIN);
-  const state = createOauthState(env.SESSION_SECRET, returnPath);
+  const oauth = createOauthContext(env.SESSION_SECRET, returnPath);
   const authorize = new URL("https://discord.com/oauth2/authorize");
   authorize.searchParams.set("response_type", "code");
   authorize.searchParams.set("client_id", env.DISCORD_CLIENT_ID);
   authorize.searchParams.set("scope", "identify");
   authorize.searchParams.set("redirect_uri", oauthRedirectUri(env));
-  authorize.searchParams.set("state", state);
-  return new Response(null, { status: 302, headers: { Location: authorize.toString(), "Set-Cookie": cookie(STATE_COOKIE, state, 600), "Cache-Control": "no-store" } });
+  authorize.searchParams.set("state", oauth.state);
+  authorize.searchParams.set("code_challenge", oauth.codeChallenge);
+  authorize.searchParams.set("code_challenge_method", "S256");
+  return new Response(null, { status: 302, headers: { Location: authorize.toString(), "Set-Cookie": cookie(STATE_COOKIE, oauth.cookieValue, 600), "Cache-Control": "no-store" } });
 }
 
 async function discordCallback(request, env) {
-  if (!configured(env)) return json({ error: "Authentication unavailable" }, 503);
+  if (!configured(env)) return json({ error: "Authentication unavailable" }, 503, { "Set-Cookie": clearCookie(STATE_COOKIE) });
   const url = new URL(request.url);
   const state = url.searchParams.get("state");
   const code = url.searchParams.get("code");
   const stateCookie = parseCookie(request, STATE_COOKIE);
-  const verified = state && stateCookie === state ? verifyOauthState(state, env.SESSION_SECRET) : null;
+  const verified = state && stateCookie ? verifyOauthContext(stateCookie, state, env.SESSION_SECRET) : null;
   if (!code || !verified) return json({ error: "Invalid OAuth request" }, 400, { "Set-Cookie": clearCookie(STATE_COOKIE) });
 
   let profile;
@@ -260,7 +273,8 @@ async function discordCallback(request, env) {
         code,
         client_id: env.DISCORD_CLIENT_ID,
         client_secret: env.DISCORD_CLIENT_SECRET,
-        redirect_uri: oauthRedirectUri(env)
+        redirect_uri: oauthRedirectUri(env),
+        code_verifier: verified.codeVerifier
       })
     });
     if (!tokenResponse.ok) throw new Error("provider token failure");
@@ -276,24 +290,30 @@ async function discordCallback(request, env) {
 
   const now = Date.now();
   const appToken = randomToken(32);
-  await env.DB.batch([
-    env.DB.prepare(`
-      INSERT INTO discord_users (id, username, global_name, avatar_hash, updated_at)
-      VALUES (?1, ?2, ?3, ?4, ?5)
-      ON CONFLICT(id) DO UPDATE SET username = excluded.username, global_name = excluded.global_name,
-        avatar_hash = excluded.avatar_hash, updated_at = excluded.updated_at
-    `).bind(
-      profile.id,
-      profile.username,
-      typeof profile.global_name === "string" ? profile.global_name : null,
-      typeof profile.avatar === "string" ? profile.avatar : null,
-      now
-    ),
-    env.DB.prepare("INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)")
-      .bind(hashToken(appToken), profile.id, now, now + AUTH_TTL_MS)
-  ]);
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`
+        INSERT INTO discord_users (id, username, global_name, avatar_hash, updated_at)
+        VALUES (?1, ?2, ?3, ?4, ?5)
+        ON CONFLICT(id) DO UPDATE SET username = excluded.username, global_name = excluded.global_name,
+          avatar_hash = excluded.avatar_hash, updated_at = excluded.updated_at
+      `).bind(
+        profile.id,
+        profile.username,
+        typeof profile.global_name === "string" ? profile.global_name : null,
+        typeof profile.avatar === "string" ? profile.avatar : null,
+        now
+      ),
+      env.DB.prepare("INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)")
+        .bind(hashToken(appToken), profile.id, now, now + AUTH_TTL_MS)
+    ]);
+  } catch (error) {
+    console.error(JSON.stringify({ event: "worker_error", method: request.method, path: url.pathname, errorType: error?.name || typeof error }));
+    return json({ error: "Internal server error" }, 500, { "Set-Cookie": clearCookie(STATE_COOKIE) });
+  }
 
-  const headers = new Headers({ Location: new URL(verified.returnPath, env.APP_ORIGIN).toString(), "Cache-Control": "no-store" });
+  const returnPath = validReturnPath(verified.returnPath, env.APP_ORIGIN);
+  const headers = new Headers({ Location: new URL(returnPath, env.APP_ORIGIN).toString(), "Cache-Control": "no-store" });
   headers.append("Set-Cookie", cookie(SESSION_COOKIE, appToken, AUTH_TTL_MS / 1000));
   headers.append("Set-Cookie", clearCookie(STATE_COOKIE));
   return new Response(null, { status: 302, headers });
@@ -393,33 +413,32 @@ async function joinSession(request, env) {
     const sourceId = context.session_id;
     const results = await env.DB.batch([
       env.DB.prepare(`
-        UPDATE session_members SET
-          session_id = (SELECT id FROM boss_sessions WHERE invite_hash = ?1 AND invite_expires_at > ?2),
-          can_write = 0, joined_at = ?2
-        WHERE user_id = ?3 AND session_id = ?4
-          AND EXISTS (SELECT 1 FROM boss_sessions WHERE invite_hash = ?1 AND invite_expires_at > ?2)
-          AND EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?4 AND owner_user_id != ?3)
-        RETURNING session_id
-      `).bind(inviteHash, now, context.user_id, sourceId),
-      env.DB.prepare(`
         INSERT INTO session_audit_log
           (session_id, actor_user_id, action, record_id, created_at, ip_hash, country, colo, user_agent, ray_id)
-        SELECT ?1, ?2, 'member_left', ?2, ?3, ?4, ?5, ?6, ?7, ?8
-        WHERE EXISTS (SELECT 1 FROM session_members m JOIN boss_sessions b ON b.id=m.session_id
-          WHERE m.user_id=?2 AND b.invite_hash=?9 AND b.invite_expires_at>?3)
-      `).bind(sourceId, context.user_id, now, meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId, inviteHash),
+        SELECT ?1, ?2, 'member_left', ?2, ?3, ?5, ?6, ?7, ?8, ?9
+        WHERE ${currentSwitch}
+      `).bind(sourceId, context.user_id, now, inviteHash, meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId),
       env.DB.prepare(`
         INSERT INTO session_audit_log
           (session_id, actor_user_id, action, record_id, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
-        SELECT b.id, ?1, 'member_joined', ?1, json_object('canWrite', false), ?2, ?3, ?4, ?5, ?6, ?7
-        FROM boss_sessions b JOIN session_members m ON m.session_id=b.id AND m.user_id=?1
-        WHERE b.invite_hash=?8 AND b.invite_expires_at>?2
-      `).bind(context.user_id, now, meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId, inviteHash),
-      env.DB.prepare("UPDATE boss_sessions SET last_write_at=?1 WHERE id IN (?2, ?3)").bind(now, sourceId, target.id),
+        SELECT target_session.id, ?2, 'member_joined', ?2, json_object('canWrite', false), ?3, ?5, ?6, ?7, ?8, ?9
+        FROM boss_sessions target_session
+        WHERE target_session.invite_hash = ?4 AND target_session.invite_expires_at > ?3 AND ${currentSwitch}
+      `).bind(sourceId, context.user_id, now, inviteHash, meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId),
+      env.DB.prepare(`UPDATE boss_sessions SET last_write_at=?3
+        WHERE id IN (?1, (SELECT id FROM boss_sessions WHERE invite_hash=?4 AND invite_expires_at>?3))
+          AND ${currentSwitch}`).bind(sourceId, context.user_id, now, inviteHash),
+      env.DB.prepare(`
+        UPDATE session_members SET
+          session_id = (SELECT id FROM boss_sessions WHERE invite_hash = ?4 AND invite_expires_at > ?3),
+          can_write = 0, joined_at = ?3
+        WHERE user_id = ?2 AND session_id = ?1 AND ${currentSwitch}
+        RETURNING session_id
+      `).bind(sourceId, context.user_id, now, inviteHash),
       env.DB.prepare(`SELECT b.id, b.name FROM boss_sessions b JOIN session_members m ON m.session_id=b.id
         WHERE m.user_id=?1 AND b.invite_hash=?2 AND b.invite_expires_at>?3`).bind(context.user_id, inviteHash, now)
     ]);
-    if (changeCount(results[0]) === 0) throw new HttpError(404, "Invite not found");
+    if (changeCount(results[3]) === 0) throw new HttpError(404, "Invite not found");
     const joined = batchRow(results[4]);
     if (!joined) throw new Error("Atomic switch guard mismatch");
     return json({ id: joined.id, name: joined.name, role: "reader", canWrite: false, isOwner: false, lastWriteAt: now });
@@ -590,8 +609,9 @@ async function deleteSession(request, env) {
 async function getState(request, env) {
   const context = requireAuth(await authContext(request, env));
   requireMember(context);
-  const { results } = await env.DB.prepare("SELECT payload FROM session_timers WHERE session_id = ?1")
-    .bind(context.session_id).all();
+  const { results } = await env.DB.prepare(`SELECT payload FROM session_timers
+    WHERE session_id = ?1 AND ${currentMember}`)
+    .bind(context.session_id, context.user_id).all();
   const records = results.map(({ payload }) => validateStateUpdate(JSON.parse(payload)));
   return json(Object.fromEntries(records.map((record) => [record.id, record])));
 }
@@ -656,10 +676,10 @@ async function getAudit(request, env) {
     SELECT a.id, a.action, a.record_id, a.before_payload, a.after_payload, a.created_at,
       u.id AS actor_user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias
     FROM session_audit_log a LEFT JOIN discord_users u ON u.id = a.actor_user_id
-    WHERE a.session_id = ?1`;
+    WHERE a.session_id = ?1 AND ${currentMember}`;
   const statement = cursor == null
-    ? env.DB.prepare(`${base} ORDER BY a.id DESC LIMIT ?2`).bind(context.session_id, limit)
-    : env.DB.prepare(`${base} AND a.id < ?2 ORDER BY a.id DESC LIMIT ?3`).bind(context.session_id, cursor, limit);
+    ? env.DB.prepare(`${base} ORDER BY a.id DESC LIMIT ?3`).bind(context.session_id, context.user_id, limit)
+    : env.DB.prepare(`${base} AND a.id < ?3 ORDER BY a.id DESC LIMIT ?4`).bind(context.session_id, context.user_id, cursor, limit);
   const { results } = await statement.all();
   const items = results.map((row) => ({
     id: row.id,

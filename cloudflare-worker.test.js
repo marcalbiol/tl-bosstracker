@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import worker from "./cloudflare/worker.js";
 import { AUTH_TTL_MS, SESSION_COOKIE, STATE_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
 
@@ -66,8 +67,7 @@ const envFor = (DB) => ({
   APP_ORIGIN: "https://tracker.example",
   DISCORD_CLIENT_ID: "client-id",
   DISCORD_CLIENT_SECRET: "client-secret",
-  SESSION_SECRET: "session-secret",
-  INITIAL_OWNER_DISCORD_ID: "100"
+  SESSION_SECRET: "session-secret"
 });
 
 function request(path, { method = "GET", body, cookie = "raw-session", origin, headers = {} } = {}) {
@@ -93,19 +93,30 @@ test("Discord OAuth validates its cookie and state, discards the provider token,
   assert.equal(authorize.searchParams.get("redirect_uri"), "https://tracker.example/api/auth/discord/callback");
   const state = authorize.searchParams.get("state");
   const stateCookie = start.headers.get("set-cookie");
+  const oauthCookie = new RegExp(`${STATE_COOKIE}=([^;]+)`).exec(stateCookie)[1];
+  assert.equal(Buffer.from(state, "base64url").length, 32);
+  assert.equal(authorize.toString().includes("join%3Dabc"), false);
+  assert.notEqual(oauthCookie, state);
+  assert.equal(authorize.searchParams.get("code_challenge_method"), "S256");
+  assert.match(authorize.searchParams.get("code_challenge"), /^[A-Za-z0-9_-]{43}$/);
   assert.match(stateCookie, new RegExp(`${STATE_COOKIE}=`));
   assert.match(stateCookie, /HttpOnly/i);
   assert.match(stateCookie, /Secure/i);
   assert.match(stateCookie, /SameSite=Lax/i);
 
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => String(url).includes("/oauth2/token")
-    ? Response.json({ access_token: "provider-secret", token_type: "Bearer" })
-    : Response.json({ id: "100", username: "marc", global_name: "Marc", avatar: "avatar" });
+  let tokenParams;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).includes("/oauth2/token")) {
+      tokenParams = new URLSearchParams(options.body);
+      return Response.json({ access_token: "provider-secret", token_type: "Bearer" });
+    }
+    return Response.json({ id: "100", username: "marc", global_name: "Marc", avatar: "avatar" });
+  };
   try {
     const callback = await worker.fetch(request(`/api/auth/discord/callback?code=one-time&state=${encodeURIComponent(state)}`, {
       cookie: null,
-      headers: { Cookie: `${STATE_COOKIE}=${state}` }
+      headers: { Cookie: `${STATE_COOKIE}=${oauthCookie}` }
     }), env);
     assert.equal(callback.status, 302);
     assert.equal(callback.headers.get("location"), "https://tracker.example/?join=abc");
@@ -117,6 +128,8 @@ test("Discord OAuth validates its cookie and state, discards the provider token,
     assert.ok(args.includes(hashToken(raw)));
     assert.equal(args.includes(raw), false);
     assert.equal(args.includes("provider-secret"), false);
+    assert.equal(createHash("sha256").update(tokenParams.get("code_verifier")).digest("base64url"), authorize.searchParams.get("code_challenge"));
+    assert.match(callback.headers.get("set-cookie"), new RegExp(`${STATE_COOKIE}=;[^,]*Max-Age=0`, "i"));
     const sessionInsert = lastBatch(DB).find(({ sql }) => sql.includes("INSERT INTO auth_sessions"));
     assert.equal(sessionInsert.args[3] - sessionInsert.args[2], AUTH_TTL_MS);
   } finally {
@@ -168,12 +181,14 @@ test("Discord provider and configuration failures are generic", async () => {
   const env = envFor(fakeDb());
   const start = await worker.fetch(request("/api/auth/discord", { cookie: null }), env);
   const state = new URL(start.headers.get("location")).searchParams.get("state");
+  const oauthCookie = new RegExp(`${STATE_COOKIE}=([^;]+)`).exec(start.headers.get("set-cookie"))[1];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response("provider body with secret", { status: 401 });
   try {
-    const response = await worker.fetch(request(`/api/auth/discord/callback?code=x&state=${encodeURIComponent(state)}`, { cookie: null, headers: { Cookie: `${STATE_COOKIE}=${state}` } }), env);
+    const response = await worker.fetch(request(`/api/auth/discord/callback?code=x&state=${encodeURIComponent(state)}`, { cookie: null, headers: { Cookie: `${STATE_COOKIE}=${oauthCookie}` } }), env);
     assert.equal(response.status, 502);
     assert.equal(JSON.stringify(await response.json()).includes("provider body"), false);
+    assert.match(response.headers.get("set-cookie"), /Max-Age=0/i);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -207,6 +222,7 @@ test("OAuth database failures stay generic 500 errors rather than provider error
   const env = envFor(fakeDb({ batchError: new Error("D1 private failure") }));
   const start = await worker.fetch(request("/api/auth/discord", { cookie: null }), env);
   const state = new URL(start.headers.get("location")).searchParams.get("state");
+  const oauthCookie = new RegExp(`${STATE_COOKIE}=([^;]+)`).exec(start.headers.get("set-cookie"))[1];
   const originalFetch = globalThis.fetch;
   const originalError = console.error;
   globalThis.fetch = async (url) => String(url).includes("/oauth2/token")
@@ -214,9 +230,10 @@ test("OAuth database failures stay generic 500 errors rather than provider error
     : Response.json({ id: "100", username: "marc" });
   try {
     console.error = () => {};
-    const response = await worker.fetch(request(`/api/auth/discord/callback?code=x&state=${encodeURIComponent(state)}`, { cookie: null, headers: { Cookie: `${STATE_COOKIE}=${state}` } }), env);
+    const response = await worker.fetch(request(`/api/auth/discord/callback?code=x&state=${encodeURIComponent(state)}`, { cookie: null, headers: { Cookie: `${STATE_COOKIE}=${oauthCookie}` } }), env);
     assert.equal(response.status, 500);
     assert.deepEqual(await response.json(), { error: "Internal server error" });
+    assert.match(response.headers.get("set-cookie"), /Max-Age=0/i);
   } finally {
     globalThis.fetch = originalFetch;
     console.error = originalError;
@@ -297,7 +314,8 @@ test("roles gate writes, state is session-scoped, and timer mutation/audit/touch
   const state = await worker.fetch(request("/api/state"), envFor(readerDb));
   assert.deepEqual(await state.json(), { 1: { id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 } });
   const read = readerDb.history.find(({ sql }) => sql.includes("FROM session_timers"));
-  assert.deepEqual(read.args, ["s1"]);
+  assert.match(read.sql, /session_members current_member/);
+  assert.deepEqual(read.args, ["s1", "200"]);
   assert.equal(readerDb.history.some(({ sql }) => /^UPDATE boss_sessions SET last_write_at/.test(sql || "")), false);
   assert.equal((await worker.fetch(request("/api/state", { method: "PATCH", body: { id: 1, kind: "normal", respawnAt: 10, respawnMinutes: 150 } }), envFor(readerDb))).status, 403);
 
@@ -366,8 +384,8 @@ test("members see sanitized, cursor-paginated audit records", async () => {
     nextCursor: 9
   });
   const query = DB.history.find(({ sql }) => sql.includes("FROM session_audit_log"));
-  assert.ok(query.sql.includes("session_id ="));
-  assert.deepEqual(query.args, ["s1", 10, 1]);
+  assert.match(query.sql, /session_members current_member/);
+  assert.deepEqual(query.args, ["s1", "100", 10, 1]);
 });
 
 test("legacy claim route is gone", async () => {

@@ -1,15 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
 const utils = await import("./cloudflare/auth-utils.js");
 
-test("OAuth state is signed, expires, and preserves only a same-origin return path", () => {
-  assert.equal(typeof utils.createOauthState, "function");
-  const state = utils.createOauthState("secret", "/?join=abc", 1_000);
-  assert.deepEqual(utils.verifyOauthState(state, "secret", 600_999), { returnPath: "/?join=abc" });
-  assert.equal(utils.verifyOauthState(`${state}x`, "secret", 600_999), null);
-  assert.equal(utils.verifyOauthState(state, "secret", 601_000), null);
+test("OAuth context keeps return data private, binds state, and supplies PKCE", () => {
+  assert.equal(typeof utils.createOauthContext, "function");
+  const context = utils.createOauthContext("secret", "/?join=abc", 1_000);
+  assert.equal(Buffer.from(context.state, "base64url").length, 32);
+  assert.equal(context.state.includes("abc"), false);
+  assert.notEqual(context.cookieValue, context.state);
+  const verified = utils.verifyOauthContext(context.cookieValue, context.state, "secret", 600_999);
+  assert.equal(
+    context.codeChallenge,
+    createHash("sha256").update(verified.codeVerifier).digest("base64url")
+  );
+  assert.deepEqual(verified, {
+    returnPath: "/?join=abc",
+    codeVerifier: verified.codeVerifier
+  });
+  assert.equal(utils.verifyOauthContext(`${context.cookieValue}x`, context.state, "secret", 600_999), null);
+  assert.equal(utils.verifyOauthContext(context.cookieValue, "other-state", "secret", 600_999), null);
+  assert.equal(utils.verifyOauthContext(context.cookieValue, context.state, "secret", 601_000), null);
   assert.equal(utils.validReturnPath("https://evil.example/", "https://tracker.example"), "/");
+  assert.equal(utils.validReturnPath("https://tracker.example//evil.example/phish", "https://tracker.example"), "/");
+  assert.equal(utils.validReturnPath("https://tracker.example/\\evil.example/phish", "https://tracker.example"), "/");
   assert.equal(utils.validReturnPath("/audit?limit=10", "https://tracker.example"), "/audit?limit=10");
 });
 

@@ -41,7 +41,6 @@ Needed values:
 - `DISCORD_CLIENT_ID`
 - `DISCORD_CLIENT_SECRET`
 - `SESSION_SECRET`
-- `INITIAL_OWNER_DISCORD_ID`
 
 Cloudflare notes that `wrangler secret put` creates and deploys a new Worker version immediately, so prefer the dashboard if you want to avoid intermediate deploys while loading secrets:
 
@@ -59,10 +58,10 @@ npx wrangler d1 migrations apply tl-boss-tracker --remote
 npx wrangler deploy
 ```
 
-6. Create the first session with the owner Discord account.
+6. Create the first session with the intended owner Discord account.
 
 - Open the site.
-- Log in with the Discord user from `INITIAL_OWNER_DISCORD_ID`.
+- Log in with the Discord account that should own the session.
 - On the setup screen, click `Create personal session`.
 - Enter current timers manually.
 

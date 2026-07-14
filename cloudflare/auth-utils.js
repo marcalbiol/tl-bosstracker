@@ -23,25 +23,32 @@ export function validReturnPath(value, appOrigin) {
   if (!value || !appOrigin) return "/";
   try {
     const url = new URL(value, appOrigin);
-    if (url.origin !== new URL(appOrigin).origin) return "/";
+    if (url.origin !== new URL(appOrigin).origin || url.pathname.startsWith("//")) return "/";
     return `${url.pathname}${url.search}${url.hash}`;
   } catch {
     return "/";
   }
 }
 
-export function createOauthState(secret, returnPath, now = Date.now()) {
-  const payload = Buffer.from(JSON.stringify({ nonce: randomToken(16), returnPath, expiresAt: now + STATE_TTL_MS })).toString("base64url");
-  return `${payload}.${createHmac("sha256", secret).update(payload).digest("base64url")}`;
+export function createOauthContext(secret, returnPath, now = Date.now()) {
+  const state = randomToken(32);
+  const codeVerifier = randomToken(32);
+  const payload = Buffer.from(JSON.stringify({ state, returnPath, codeVerifier, expiresAt: now + STATE_TTL_MS })).toString("base64url");
+  return {
+    state,
+    cookieValue: `${payload}.${createHmac("sha256", secret).update(payload).digest("base64url")}`,
+    codeChallenge: createHash("sha256").update(codeVerifier).digest("base64url")
+  };
 }
 
-export function verifyOauthState(state, secret, now = Date.now()) {
+export function verifyOauthContext(cookieValue, state, secret, now = Date.now()) {
   try {
-    const [payload, signature, extra] = String(state).split(".");
+    const [payload, signature, extra] = String(cookieValue).split(".");
     if (extra || !safeEqual(signature, createHmac("sha256", secret).update(payload).digest("base64url"))) return null;
     const value = JSON.parse(Buffer.from(payload, "base64url").toString());
-    if (!value.nonce || !value.returnPath || value.expiresAt <= now) return null;
-    return { returnPath: value.returnPath };
+    if (!safeEqual(value.state, state) || typeof value.returnPath !== "string" || !value.returnPath
+      || typeof value.codeVerifier !== "string" || !value.codeVerifier || value.expiresAt <= now) return null;
+    return { returnPath: value.returnPath, codeVerifier: value.codeVerifier };
   } catch {
     return null;
   }

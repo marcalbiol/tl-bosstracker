@@ -53,7 +53,12 @@ test("releases shared reset state before reloading after a failed reset", async 
 
 test("documents Discord sessions and local-safe operations without legacy PIN guidance", async () => {
   const readme = await readFile(new URL("./README.md", import.meta.url), "utf8");
-  for (const variable of ["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "SESSION_SECRET", "INITIAL_OWNER_DISCORD_ID", "APP_ORIGIN"]) assert.match(readme, new RegExp(variable));
+  const varsExample = await readFile(new URL("./.dev.vars.example", import.meta.url), "utf8");
+  for (const variable of ["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "SESSION_SECRET", "APP_ORIGIN"]) {
+    assert.match(readme, new RegExp(variable));
+    assert.match(varsExample, new RegExp(variable));
+  }
+  assert.doesNotMatch(`${readme}\n${varsExample}`, /INITIAL_OWNER_DISCORD_ID/);
   assert.match(readme, /Discord OAuth/i);
   assert.match(readme, /owner|writer|reader/i);
   assert.match(readme, /explicit approval/i);

@@ -3,6 +3,6 @@
 
 [[redirects]]
   from = "/*"
-  to = "https://tl-boss-tracker.mvrk-dev.workers.dev/:splat"
+  to = "https://tnl-bosstracker.mvrk-dev.workers.dev/:splat"
   status = 301
   force = true

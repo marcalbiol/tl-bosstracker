@@ -89,7 +89,6 @@ Copy `.dev.vars.example` to the ignored `.dev.vars` file and replace every place
 DISCORD_CLIENT_ID=your-discord-client-id
 DISCORD_CLIENT_SECRET=your-discord-client-secret
 SESSION_SECRET=replace-with-a-long-random-value
-INITIAL_OWNER_DISCORD_ID=your-discord-user-id
 APP_ORIGIN=http://localhost:8787
 ```
 
@@ -114,9 +113,9 @@ The tests cover domain calculations, Discord authentication, session roles and m
 
 ## Production operations
 
-Production secrets belong in Cloudflare secret storage and must never be committed. A production environment needs the same five variables listed above with production values and an HTTPS `APP_ORIGIN`.
+Production secrets belong in Cloudflare secret storage and must never be committed. A production environment needs the same four variables listed above with production values and an HTTPS `APP_ORIGIN`.
 
-A rollout checklist for Cloudflare, including how to preserve the current legacy timers by claiming them into the first Discord-backed owner session, lives in [docs/cloudflare-production-rollout.md](C:/Users/marca/Desktop/boss-tracker/docs/cloudflare-production-rollout.md).
+A rollout checklist for Cloudflare, including how to create the first Discord-backed owner session and enter current timers manually, lives in [docs/cloudflare-production-rollout.md](C:/Users/marca/Desktop/boss-tracker/docs/cloudflare-production-rollout.md).
 
 Remote D1 migrations and remote deploys are intentionally not documented as copy-paste commands: both require explicit approval from the user. Validate tests, migration integrity, and the Wrangler dry run first, then obtain that approval before changing remote state.
 
