@@ -35,7 +35,8 @@
       <p class="eyebrow">Choose your shared record</p>
       <h1 id="setupTitle">Set up a session</h1>
       <p>Create a personal session or join one using an invite that remains valid until its owner rotates it.</p>
-      <button id="createSession" class="discord-login" type="button">Create personal session</button>
+      <button id="createSession" class="discord-login" type="button">Create private session</button>
+      <button id="createPublicSession" class="guest-login" type="button">Create public session</button>
       <div class="auth-divider"><span>or</span></div>
       <form id="joinForm" class="join-form">
         <label for="joinCode">Invite code</label>
@@ -56,6 +57,7 @@
           <svg class="tl-mark" viewBox="0 0 80 80" aria-hidden="true"><path d="M12 17h56M40 17v47M20 30l20 34 20-34M26 30h28" /></svg>
           <span><small>Throne and Liberty</small><strong>Boss Tracker</strong></span>
         </a>
+        <button id="changesToggle" class="changes-toggle" type="button">Latest changes</button>
         <div class="top-actions">
           <label class="spawn-alert-scope" for="spawnAlertScope"><span>10m alerts</span>
             <select id="spawnAlertScope" aria-label="Ten minute spawn alert scope">
@@ -74,6 +76,7 @@
             </section>
           </div>
           <button id="manualRefresh" class="manual-refresh" type="button" title="Refresh shared timers now">↻ <span>Refresh</span></button>
+          <button id="suggestionAlert" class="manual-refresh suggestion-alert" type="button" hidden>Suggestions <b>0</b></button>
           <button id="historyToggle" class="manual-refresh" type="button">History</button>
           <button id="helpToggle" class="manual-refresh" type="button">Help</button>
           <div class="user-profile">
@@ -106,6 +109,7 @@
           </div>
           <div id="overlayEditor" class="overlay-editor">
             <button id="editSpawnOverlay" type="button" aria-pressed="false">Add custom boss locations</button>
+            <button id="editNextSpawn" type="button" aria-pressed="false">Add next spawn pins</button>
             <button id="restoreSpawnOverlay" type="button" hidden>Clear locations</button>
           </div>
           <div id="mapLegend" class="legend" aria-label="Map legend">
@@ -201,9 +205,10 @@
               <ol id="bossList"></ol>
             </section>
           </section>
+          <section id="suggestionsPanel" class="suggestions-panel" hidden></section>
         </aside>
       </main>
-      <footer class="app-footer">Made by Muraji</footer>
+      <footer class="app-footer"></footer>
     </div>
 
     <dialog id="sessionPanel" class="management-dialog">
@@ -211,8 +216,15 @@
       <section id="ownerPanel" hidden>
         <p class="eyebrow">Owner controls</p>
         <h2>Manage session</h2>
+        <form id="publicSessionNameForm" class="alias-form public-session-name" hidden>
+          <input id="publicSessionName" maxlength="16" placeholder="Session name" aria-label="Public session name" />
+          <button type="submit">Save</button>
+        </form>
         <div class="invite-actions"><button id="generateInvite" type="button">Generate invite link</button><button id="copyInvite" type="button" hidden>Copy link</button></div>
         <output id="inviteLink" class="invite-link"></output>
+        <div id="publicAccessControls" class="invite-actions" hidden><button id="generatePublicAccess" type="button">Generate public link + PIN</button><button id="copyPublicAccess" type="button" hidden>Copy public link</button></div>
+        <output id="publicAccessLink" class="invite-link"></output>
+        <output id="publicAccessPin" class="invite-link"></output>
         <button id="deleteSession" class="danger-button" type="button">Delete session</button>
       </section>
       <section id="memberPanel" hidden>
@@ -256,6 +268,24 @@
         <img id="dungeonLocationImage" alt="" />
         <p id="dungeonLocationError" role="alert" hidden>Location image unavailable.</p>
       </form>
+    </dialog>
+
+    <dialog id="changesDialog" class="help-dialog" aria-labelledby="changesTitle">
+      <div class="help-dialog-content">
+        <p class="eyebrow">Application updates</p>
+        <h2 id="changesTitle">Latest changes</h2>
+        <article>
+          <ul class="changes-list">
+            <li>Public sessions can be joined without Discord through link or PIN.</li>
+            <li>Public guests can suggest timers, Elite locations, dungeons, and next-spawn pins.</li>
+            <li>Owners see pending suggestions on the selected timer and in the top suggestion alert.</li>
+            <li>Public guests and public sessions can now be renamed with short local labels.</li>
+          </ul>
+        </article>
+        <div class="dialog-actions">
+          <button id="changesClose" class="dialog-primary" type="button">Close</button>
+        </div>
+      </div>
     </dialog>
 
     <dialog id="helpDialog" class="help-dialog" aria-labelledby="helpStepTitle">

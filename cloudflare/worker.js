@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomInt, randomUUID } from "node:crypto";
 import { validateStateUpdate } from "../state-schema.js";
 import {
   AUTH_TTL_MS,
@@ -18,6 +18,8 @@ const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 const RATE_LIMIT_RETRY_AFTER_SECONDS = 60;
 const EXPECTED_UNIQUE_CONFLICT = /UNIQUE constraint failed:\s*(?:session_members\.user_id|boss_sessions\.owner_user_id)(?::|$)/i;
+const PUBLIC_SESSION_COOKIE = "tl_public_boss_session";
+const PUBLIC_PIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 class HttpError extends Error {
   constructor(status, message, details = {}) {
@@ -89,19 +91,39 @@ async function readJson(request) {
   }
 }
 
+async function readOptionalJson(request) {
+  if (!request.headers.get("Content-Type")?.includes("application/json")) return {};
+  return readJson(request);
+}
+
+const publicPin = () => Array.from({ length: 6 }, () => PUBLIC_PIN_ALPHABET[randomInt(PUBLIC_PIN_ALPHABET.length)]).join("");
+
 async function authContext(request, env) {
   const token = parseCookie(request, SESSION_COOKIE);
   if (!token) return null;
   return env.DB.prepare(`
     SELECT u.id AS user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias,
       b.id AS session_id, b.name AS session_name, b.owner_user_id, b.last_write_at,
-      b.invite_expires_at, b.invite_generation, m.can_write
+      b.invite_expires_at, b.invite_generation, b.access_mode, b.public_generation, m.can_write
     FROM auth_sessions a
     JOIN discord_users u ON u.id = a.user_id
     LEFT JOIN session_members m ON m.user_id = u.id
     LEFT JOIN boss_sessions b ON b.id = m.session_id
     WHERE a.token_hash = ?1 AND a.expires_at > ?2
   `).bind(hashToken(token), Date.now()).first();
+}
+
+async function publicGuestContext(request, env) {
+  const token = parseCookie(request, PUBLIC_SESSION_COOKIE);
+  if (!token) return null;
+  return env.DB.prepare(`
+    SELECT g.id AS guest_id, g.display_name,
+      b.id AS session_id, b.name AS session_name, b.owner_user_id, b.last_write_at,
+      b.access_mode, b.public_generation
+    FROM public_session_guests g
+    JOIN boss_sessions b ON b.id = g.session_id
+    WHERE g.token_hash = ?1 AND b.access_mode = 'public'
+  `).bind(hashToken(token)).first();
 }
 
 function requireAuth(context) {
@@ -129,6 +151,11 @@ function canWrite(context) {
 function requireOwner(context) {
   requireMember(context);
   if (!isOwner(context)) throw new HttpError(403, "Forbidden");
+}
+
+function requirePublicGuest(context) {
+  if (!context?.session_id || !context.guest_id) throw new HttpError(401, "Unauthorized");
+  return context;
 }
 
 function operationMetadata(request, env) {
@@ -248,7 +275,21 @@ function sessionBody(context) {
     canWrite: owner || context.can_write === 1,
     isOwner: owner,
     lastWriteAt: context.last_write_at,
+    accessMode: context.access_mode || "private",
     ...(owner ? { inviteExpiresAt: context.invite_expires_at, inviteGeneration: context.invite_generation } : {})
+  };
+}
+
+function publicSessionBody(context) {
+  return {
+    id: context.session_id,
+    name: context.session_name,
+    role: "publicGuest",
+    canWrite: false,
+    canSuggest: true,
+    isOwner: false,
+    lastWriteAt: context.last_write_at,
+    accessMode: "public"
   };
 }
 
@@ -359,17 +400,93 @@ async function createSession(request, env) {
   const context = requireAuth(await authContext(request, env));
   requireOrigin(request);
   if (context.session_id) throw new HttpError(409, "Already in a session");
+  const body = await readOptionalJson(request);
+  const accessMode = body.accessMode === "public" ? "public" : "private";
   const now = Date.now();
   const sessionId = randomUUID();
-  const name = `${context.global_name || context.username}'s session`.slice(0, 120);
+  const requestedName = typeof body.name === "string" ? body.name.trim().slice(0, accessMode === "public" ? 16 : 120) : "";
+  const name = requestedName || `${context.global_name || context.username}'s session`.slice(0, accessMode === "public" ? 16 : 120);
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO boss_sessions (id, name, owner_user_id, invite_hash, created_at, last_write_at) VALUES (?1, ?2, ?3, NULL, ?4, ?4)")
-      .bind(sessionId, name, context.user_id, now),
+    env.DB.prepare("INSERT INTO boss_sessions (id, name, owner_user_id, invite_hash, created_at, last_write_at, access_mode) VALUES (?1, ?2, ?3, NULL, ?4, ?4, ?5)")
+      .bind(sessionId, name, context.user_id, now, accessMode),
     env.DB.prepare("INSERT INTO session_members (user_id, session_id, can_write, joined_at) VALUES (?1, ?2, 1, ?3)")
       .bind(context.user_id, sessionId, now),
-    auditStatement(env, request, context, sessionId, "session_created", null, null, { name }, now)
+    auditStatement(env, request, context, sessionId, "session_created", null, null, { name, accessMode }, now)
   ]);
-  return json({ id: sessionId, name, role: "owner", canWrite: true, isOwner: true, lastWriteAt: now }, 201);
+  return json({ id: sessionId, name, role: "owner", canWrite: true, isOwner: true, lastWriteAt: now, accessMode }, 201);
+}
+
+async function updateSession(request, env) {
+  const context = requireAuth(await authContext(request, env));
+  requireOrigin(request);
+  requireOwner(context);
+  if ((context.access_mode || "private") !== "public") throw new HttpError(409, "Session is private");
+  const body = await readJson(request);
+  const name = typeof body.name === "string" ? body.name.trim().slice(0, 16) : "";
+  if (!name) throw new HttpError(400, "Invalid session name");
+  const now = Date.now();
+  const result = await env.DB.prepare("UPDATE boss_sessions SET name = ?1, last_write_at = ?2 WHERE id = ?3 AND owner_user_id = ?4 RETURNING id, name, access_mode")
+    .bind(name, now, context.session_id, context.user_id).first();
+  if (!result) throw new HttpError(403, "Forbidden");
+  return json({ id: result.id, name: result.name, accessMode: result.access_mode, lastWriteAt: now });
+}
+
+async function createPublicAccess(request, env) {
+  const context = requireAuth(await authContext(request, env));
+  requireOrigin(request);
+  requireOwner(context);
+  if ((context.access_mode || "private") !== "public") throw new HttpError(409, "Session is private");
+  const raw = randomToken(16);
+  const pin = publicPin();
+  const now = Date.now();
+  const results = await env.DB.batch([
+    env.DB.prepare(`UPDATE boss_sessions
+      SET public_link_hash = ?1, public_pin_hash = ?2, public_generation = public_generation + 1, last_write_at = ?3
+      WHERE id = ?4 AND owner_user_id = ?5 AND access_mode = 'public' RETURNING public_generation`)
+      .bind(hashToken(raw), hashToken(pin), now, context.session_id, context.user_id),
+    auditStatement(env, request, context, context.session_id, "public_access_rotated", null, null, null, now)
+  ]);
+  if (changeCount(results[0]) === 0) throw new HttpError(403, "Forbidden");
+  const url = new URL(env.APP_ORIGIN);
+  url.searchParams.set("public", raw);
+  return json({ url: url.toString(), pin, generation: batchRow(results[0])?.public_generation });
+}
+
+async function joinPublicSession(request, env) {
+  requireOrigin(request);
+  const body = await readJson(request);
+  const code = typeof body.code === "string" ? body.code.trim() : "";
+  if (!code || code.length > 256) throw new HttpError(400, "Invalid public code");
+  const displayName = typeof body.displayName === "string" ? body.displayName.trim().slice(0, 40) || null : null;
+  const hashes = [hashToken(code), hashToken(code.toUpperCase())];
+  const target = await env.DB.prepare(`
+    SELECT id, name, owner_user_id, last_write_at, access_mode, public_generation
+    FROM boss_sessions
+    WHERE access_mode = 'public' AND (public_link_hash = ?1 OR public_pin_hash IN (?1, ?2))
+  `).bind(hashes[0], hashes[1]).first();
+  if (!target) throw new HttpError(404, "Public session not found");
+  const token = randomToken(32);
+  const now = Date.now();
+  const guestId = randomUUID();
+  await env.DB.prepare(`
+    INSERT INTO public_session_guests (id, session_id, token_hash, display_name, created_at, last_seen_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+  `).bind(guestId, target.id, hashToken(token), displayName, now).run();
+  return json({
+    user: { id: guestId, displayName: displayName || "Guest" },
+    session: publicSessionBody({ ...target, session_id: target.id, session_name: target.name, guest_id: guestId })
+  }, 200, { "Set-Cookie": cookie(PUBLIC_SESSION_COOKIE, token, AUTH_TTL_MS / 1000) });
+}
+
+async function updatePublicGuest(request, env) {
+  const context = requirePublicGuest(await publicGuestContext(request, env));
+  requireOrigin(request);
+  const body = await readJson(request);
+  const displayName = typeof body.displayName === "string" ? body.displayName.trim().slice(0, 40) || "Guest" : "Guest";
+  const now = Date.now();
+  await env.DB.prepare("UPDATE public_session_guests SET display_name = ?1, last_seen_at = ?2 WHERE id = ?3 AND session_id = ?4")
+    .bind(displayName, now, context.guest_id, context.session_id).run();
+  return json({ user: { id: context.guest_id, displayName } });
 }
 
 async function createInvite(request, env) {
@@ -659,6 +776,18 @@ async function getState(request, env) {
   return json(Object.fromEntries(records.map((record) => [record.id, record])));
 }
 
+async function getPublicState(request, env) {
+  const context = requirePublicGuest(await publicGuestContext(request, env));
+  const { results } = await env.DB.prepare(`
+    SELECT payload FROM session_timers
+    WHERE session_id = ?1 AND EXISTS (SELECT 1 FROM public_session_guests WHERE id = ?2 AND session_id = ?1)
+  `).bind(context.session_id, context.guest_id).all();
+  const now = Date.now();
+  await env.DB.prepare("UPDATE public_session_guests SET last_seen_at = ?1 WHERE id = ?2").bind(now, context.guest_id).run();
+  const records = results.map(({ payload }) => validateStateUpdate(JSON.parse(payload)));
+  return json(Object.fromEntries(records.map((record) => [record.id, record])));
+}
+
 async function patchState(request, env) {
   const context = requireAuth(await authContext(request, env));
   requireOrigin(request);
@@ -706,6 +835,104 @@ async function resetNormal(request, env) {
   return json({ reset: true });
 }
 
+function validateSuggestionBody(body) {
+  if (!["kill_time", "next_spawn", "location"].includes(body.kind)) throw new HttpError(400, "Invalid suggestion");
+  if (typeof body.recordId !== "string" || !body.recordId) throw new HttpError(400, "Invalid suggestion target");
+  const timerRespawnAt = body.timerRespawnAt ?? null;
+  if (timerRespawnAt !== null && !Number.isInteger(timerRespawnAt)) throw new HttpError(400, "Invalid suggestion timer");
+  let payload;
+  try { payload = validateStateUpdate(body.payload); } catch (error) {
+    throw new HttpError(400, error instanceof Error ? error.message : "Invalid suggestion payload");
+  }
+  if (body.kind === "next_spawn" && payload.kind !== "next-spawn") throw new HttpError(400, "Invalid suggestion payload");
+  if (body.kind === "location" && payload.kind !== "elite") throw new HttpError(400, "Invalid suggestion payload");
+  if (body.kind === "kill_time" && (payload.kind === "overlay" || payload.kind === "next-spawn")) throw new HttpError(400, "Invalid suggestion payload");
+  if (String(payload.id) !== body.recordId && String(payload.bossId) !== body.recordId) throw new HttpError(400, "Invalid suggestion target");
+  return { kind: body.kind, recordId: body.recordId, timerRespawnAt, payload };
+}
+
+async function createPublicSuggestion(request, env) {
+  const context = requirePublicGuest(await publicGuestContext(request, env));
+  requireOrigin(request);
+  const suggestion = validateSuggestionBody(await readJson(request));
+  const id = randomUUID();
+  const now = Date.now();
+  const result = await env.DB.prepare(`
+    INSERT INTO session_suggestions
+      (id, session_id, guest_id, kind, status, record_id, timer_respawn_at, payload, created_at)
+    VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8)
+    ON CONFLICT(session_id, guest_id, record_id, timer_respawn_at, kind, status)
+    DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at
+    RETURNING id
+  `).bind(
+    id, context.session_id, context.guest_id, suggestion.kind, suggestion.recordId,
+    suggestion.timerRespawnAt, JSON.stringify(suggestion.payload), now
+  ).first();
+  return json({ id: result?.id || id, status: "pending" }, 201);
+}
+
+async function listSuggestions(request, env) {
+  const context = requireAuth(await authContext(request, env));
+  requireOwner(context);
+  const { results } = await env.DB.prepare(`
+    SELECT s.id, s.kind, s.status, s.record_id, s.timer_respawn_at, s.payload, s.created_at,
+      g.display_name, u.id AS actor_user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias
+    FROM session_suggestions s
+    LEFT JOIN public_session_guests g ON g.id = s.guest_id
+    LEFT JOIN discord_users u ON u.id = s.actor_user_id
+    WHERE s.session_id = ?1 AND s.status = 'pending'
+    ORDER BY s.created_at
+  `).bind(context.session_id).all();
+  return json({ items: results.map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    status: row.status,
+    recordId: row.record_id,
+    timerRespawnAt: row.timer_respawn_at,
+    payload: JSON.parse(row.payload),
+    createdAt: row.created_at,
+    actor: row.actor_user_id ? publicUser(row) : { displayName: row.display_name || "Guest" }
+  })) });
+}
+
+async function resolveSuggestion(request, env, id, action) {
+  const context = requireAuth(await authContext(request, env));
+  requireOrigin(request);
+  requireOwner(context);
+  const suggestion = await env.DB.prepare(`
+    SELECT * FROM session_suggestions
+    WHERE id = ?1 AND session_id = ?2
+  `).bind(id, context.session_id).first();
+  if (!suggestion) throw new HttpError(404, "Suggestion not found");
+  if (suggestion.status !== "pending") throw new HttpError(409, "Suggestion already resolved");
+  const now = Date.now();
+  if (action === "reject") {
+    await env.DB.prepare("UPDATE session_suggestions SET status = 'rejected', resolved_at = ?1, resolved_by_user_id = ?2 WHERE id = ?3 AND status = 'pending'")
+      .bind(now, context.user_id, id).run();
+    return json({ id, status: "rejected" });
+  }
+
+  const payload = validateStateUpdate(JSON.parse(suggestion.payload));
+  const current = await env.DB.prepare("SELECT payload FROM session_timers WHERE session_id = ?1 AND record_id = ?2")
+    .bind(context.session_id, suggestion.record_id).first();
+  const currentPayload = current ? validateStateUpdate(JSON.parse(current.payload)) : null;
+  if ((currentPayload?.respawnAt ?? null) !== (suggestion.timer_respawn_at ?? null)) throw new HttpError(409, "Suggestion is stale");
+  if (suggestion.kind === "next_spawn" && (!currentPayload || payload.respawnAt !== currentPayload.respawnAt || currentPayload.respawnAt <= now)) throw new HttpError(409, "Suggestion is stale");
+
+  await env.DB.batch([
+    env.DB.prepare(`
+      INSERT INTO session_timers (session_id, record_id, payload, updated_at)
+      VALUES (?1, ?2, ?3, ?4)
+      ON CONFLICT(session_id, record_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at
+    `).bind(context.session_id, String(payload.id), JSON.stringify(payload), now),
+    env.DB.prepare("UPDATE session_suggestions SET status = 'accepted', resolved_at = ?1, resolved_by_user_id = ?2 WHERE id = ?3 AND status = 'pending'")
+      .bind(now, context.user_id, id),
+    env.DB.prepare("UPDATE boss_sessions SET last_write_at = ?1 WHERE id = ?2 AND owner_user_id = ?3")
+      .bind(now, context.session_id, context.user_id)
+  ]);
+  return json({ id, status: "accepted", payload });
+}
+
 async function getAudit(request, env) {
   const context = requireAuth(await authContext(request, env));
   requireMember(context);
@@ -745,7 +972,16 @@ async function route(request, env) {
   if (pathname === "/api/auth" && request.method === "DELETE") return logout(request, env);
   if (pathname === "/api/sessions" && request.method === "POST") return createSession(request, env);
   if (pathname === "/api/session/invite" && request.method === "POST") return createInvite(request, env);
+  if (pathname === "/api/session/public-access" && request.method === "POST") return createPublicAccess(request, env);
+  if (pathname === "/api/session" && request.method === "PATCH") return updateSession(request, env);
   if (pathname === "/api/session/join" && request.method === "POST") return joinSession(request, env);
+  if (pathname === "/api/public/session/join" && request.method === "POST") return joinPublicSession(request, env);
+  if (pathname === "/api/public/guest" && request.method === "PATCH") return updatePublicGuest(request, env);
+  if (pathname === "/api/public/state" && request.method === "GET") return getPublicState(request, env);
+  if (pathname === "/api/public/suggestions" && request.method === "POST") return createPublicSuggestion(request, env);
+  if (pathname === "/api/session/suggestions" && request.method === "GET") return listSuggestions(request, env);
+  const suggestion = pathname.match(/^\/api\/session\/suggestions\/([^/]+)\/(accept|reject)$/);
+  if (suggestion && request.method === "POST") return resolveSuggestion(request, env, decodeURIComponent(suggestion[1]), suggestion[2]);
   if (pathname === "/api/session/members" && request.method === "GET") return listMembers(request, env);
   const member = pathname.match(/^\/api\/session\/members\/([^/]+)$/);
   if (member && request.method === "PATCH") return updateMember(request, env, decodeURIComponent(member[1]));

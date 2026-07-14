@@ -7,7 +7,7 @@ test("keeps the frontend free of legacy auth, queues, and actor headers", async 
     readFile(new URL("./app.js", import.meta.url), "utf8"),
     readFile(new URL("./index.html", import.meta.url), "utf8")
   ]);
-  assert.doesNotMatch(html, /PIN|pinInput|authForm/i);
+  assert.doesNotMatch(html, /pinInput|authForm/i);
   assert.doesNotMatch(app, /pendingKey|savePending|syncUpdate|queueMigration|X-Tracker-Actor|X-Tracker-Action|actorId|actorKey/);
   assert.doesNotMatch(app, /Sincronizado|Desconocido|Marcar|Introducir|Resetear|Aparici[oó]n|pr[oó]ximo boss/);
 });

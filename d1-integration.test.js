@@ -7,7 +7,7 @@ import worker from "./cloudflare/worker.js";
 import { SESSION_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
 
 const origin = "https://tracker.example";
-const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql"];
+const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql", "0006_public_sessions.sql", "0007_location_suggestions.sql"];
 
 async function harness(t) {
   const mf = new Miniflare({
@@ -41,6 +41,16 @@ const apiRequest = (path, token, options = {}) => new Request(`${origin}${path}`
   method: options.method || "GET",
   headers: {
     Cookie: `${SESSION_COOKIE}=${token}`,
+    ...(options.method && options.method !== "GET" ? { Origin: origin } : {}),
+    ...(options.body === undefined ? {} : { "Content-Type": "application/json" })
+  },
+  body: options.body === undefined ? undefined : JSON.stringify(options.body)
+});
+
+const publicRequest = (path, token, options = {}) => new Request(`${origin}${path}`, {
+  method: options.method || "GET",
+  headers: {
+    ...(token ? { Cookie: `tl_public_boss_session=${token}` } : {}),
     ...(options.method && options.method !== "GET" ? { Origin: origin } : {}),
     ...(options.body === undefined ? {} : { "Content-Type": "application/json" })
   },
@@ -178,6 +188,90 @@ test("session members are visible after joining another session", async (t) => {
   assert.equal(members.length, 2);
   assert.equal(members.some(({ id, role }) => id === "300" && role === "owner"), true);
   assert.equal(members.some(({ id, role }) => id === "200" && role === "reader"), true);
+});
+
+test("public guests can read and suggest while owner resolves suggestions", async (t) => {
+  const db = await harness(t);
+  const ownerToken = await user(db, "100");
+  let response = await worker.fetch(apiRequest("/api/sessions", ownerToken, { method: "POST", body: { accessMode: "public" } }), env(db));
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).accessMode, "public");
+  response = await worker.fetch(apiRequest("/api/session", ownerToken, { method: "PATCH", body: { name: "ServerCommunityLong" } }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).name, "ServerCommunityL");
+  response = await worker.fetch(apiRequest("/api/session", ownerToken, { method: "PATCH", body: { name: "" } }), env(db));
+  assert.equal(response.status, 400);
+  response = await worker.fetch(apiRequest("/api/session/public-access", ownerToken, { method: "POST" }), env(db));
+  assert.equal(response.status, 200);
+  const access = await response.json();
+  assert.equal(access.generation, 1);
+  assert.match(access.pin, /^[A-Z0-9]{6}$/);
+  const code = new URL(access.url).searchParams.get("public");
+
+  response = await worker.fetch(publicRequest("/api/public/session/join", null, { method: "POST", body: { code, displayName: "Scout" } }), env(db));
+  assert.equal(response.status, 200);
+  const cookie = /tl_public_boss_session=([^;]+)/.exec(response.headers.get("set-cookie"))?.[1];
+  assert.ok(cookie);
+  assert.match(response.headers.get("set-cookie"), /HttpOnly/i);
+  assert.equal((await response.json()).session.role, "publicGuest");
+  response = await worker.fetch(publicRequest("/api/public/guest", cookie, { method: "PATCH", body: { displayName: "Scout Two" } }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).user.displayName, "Scout Two");
+
+  const currentRespawn = Date.now() + 60_000;
+  const suggestedRespawn = currentRespawn + 60_000;
+  await db.prepare("INSERT INTO session_timers (session_id,record_id,payload,updated_at) VALUES ((SELECT id FROM boss_sessions),'1',?1,1)")
+    .bind(JSON.stringify({ id: 1, kind: "normal", respawnAt: currentRespawn, respawnMinutes: 150 })).run();
+  response = await worker.fetch(publicRequest("/api/public/state", cookie), env(db));
+  assert.deepEqual(await response.json(), { 1: { id: 1, kind: "normal", respawnAt: currentRespawn, respawnMinutes: 150 } });
+  response = await worker.fetch(publicRequest("/api/state", cookie, { method: "PATCH", body: { id: 1, respawnAt: 1 } }), env(db));
+  assert.equal(response.status, 401);
+
+  response = await worker.fetch(publicRequest("/api/public/suggestions", cookie, {
+    method: "POST",
+    body: { kind: "kill_time", recordId: "1", timerRespawnAt: currentRespawn, payload: { id: 1, kind: "normal", respawnAt: suggestedRespawn, respawnMinutes: 150, estimated: true } }
+  }), env(db));
+  assert.equal(response.status, 201);
+  const suggestion = await response.json();
+  response = await worker.fetch(apiRequest("/api/session/suggestions", ownerToken), env(db));
+  const listedSuggestions = await response.json();
+  assert.equal(listedSuggestions.items.length, 1);
+  assert.equal(listedSuggestions.items[0].actor.displayName, "Scout Two");
+  response = await worker.fetch(apiRequest(`/api/session/suggestions/${suggestion.id}/accept`, ownerToken, { method: "POST" }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse((await db.prepare("SELECT payload FROM session_timers WHERE record_id='1'").first()).payload).respawnAt, suggestedRespawn);
+
+  response = await worker.fetch(publicRequest("/api/public/suggestions", cookie, {
+    method: "POST",
+    body: { kind: "next_spawn", recordId: "1", timerRespawnAt: suggestedRespawn, payload: { id: "next:1", kind: "next-spawn", bossId: 1, respawnAt: suggestedRespawn, points: [{ x: 10, y: 20 }] } }
+  }), env(db));
+  assert.equal(response.status, 201);
+  const nextSuggestion = await response.json();
+  response = await worker.fetch(apiRequest(`/api/session/suggestions/${nextSuggestion.id}/accept`, ownerToken, { method: "POST" }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse((await db.prepare("SELECT payload FROM session_timers WHERE record_id='next:1'").first()).payload).points.length, 1);
+
+  await db.prepare("INSERT INTO session_timers (session_id,record_id,payload,updated_at) VALUES ((SELECT id FROM boss_sessions),'elite:laslan',?1,1)")
+    .bind(JSON.stringify({ id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: suggestedRespawn, respawnMinutes: 240, lastLocationId: 1 })).run();
+  response = await worker.fetch(publicRequest("/api/public/suggestions", cookie, {
+    method: "POST",
+    body: { kind: "location", recordId: "elite:laslan", timerRespawnAt: suggestedRespawn, payload: { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: suggestedRespawn, respawnMinutes: 240, lastLocationId: 2 } }
+  }), env(db));
+  assert.equal(response.status, 201);
+  const locationSuggestion = await response.json();
+  response = await worker.fetch(apiRequest(`/api/session/suggestions/${locationSuggestion.id}/accept`, ownerToken, { method: "POST" }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse((await db.prepare("SELECT payload FROM session_timers WHERE record_id='elite:laslan'").first()).payload).lastLocationId, 2);
+
+  response = await worker.fetch(publicRequest("/api/public/suggestions", cookie, {
+    method: "POST",
+    body: { kind: "kill_time", recordId: "101", timerRespawnAt: null, payload: { id: 101, kind: "normal", respawnAt: suggestedRespawn, respawnMinutes: 240 } }
+  }), env(db));
+  assert.equal(response.status, 201);
+  const dungeonSuggestion = await response.json();
+  response = await worker.fetch(apiRequest(`/api/session/suggestions/${dungeonSuggestion.id}/accept`, ownerToken, { method: "POST" }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse((await db.prepare("SELECT payload FROM session_timers WHERE record_id='101'").first()).payload).respawnAt, suggestedRespawn);
 });
 
 test("a stale writer cannot mutate or audit after demotion", async (t) => {
