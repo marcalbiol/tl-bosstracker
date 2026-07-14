@@ -46,3 +46,16 @@ test("accepts only bounded spawn overlay points for known regions", () => {
   assert.throws(() => validateStateUpdate({ id: "overlay:laslan", kind: "overlay", region: "laslan", points: [{ x: Infinity, y: 20 }] }), /point/i);
   assert.throws(() => validateStateUpdate({ id: "overlay:laslan", kind: "overlay", region: "laslan", points: Array.from({ length: 201 }, () => ({ x: 1, y: 1 })) }), /point/i);
 });
+
+test("accepts only bounded next-spawn pins for open-world bosses", () => {
+  assert.deepEqual(validateStateUpdate({
+    id: "next:1", kind: "next-spawn", bossId: 1, respawnAt: 123, points: [{ x: 10, y: 20 }], ignored: true
+  }), {
+    id: "next:1", kind: "next-spawn", bossId: 1, respawnAt: 123, points: [{ x: 10, y: 20 }]
+  });
+  assert.throws(() => validateStateUpdate({ id: "next:101", kind: "next-spawn", bossId: 101, respawnAt: 123, points: [] }), /boss/i);
+  assert.throws(() => validateStateUpdate({ id: "next:1", kind: "next-spawn", bossId: 2, respawnAt: 123, points: [] }), /boss/i);
+  assert.throws(() => validateStateUpdate({ id: "next:1", kind: "next-spawn", bossId: 1, respawnAt: null, points: [] }), /respawnAt/i);
+  assert.throws(() => validateStateUpdate({ id: "next:1", kind: "next-spawn", bossId: 1, respawnAt: 123, points: [{ x: -1, y: 20 }] }), /point/i);
+  assert.throws(() => validateStateUpdate({ id: "next:1", kind: "next-spawn", bossId: 1, respawnAt: 123, points: Array.from({ length: 8 }, () => ({ x: 1, y: 1 })) }), /point/i);
+});

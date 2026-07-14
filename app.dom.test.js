@@ -314,6 +314,12 @@ test("shows inline onboarding and opens the five-step Help guide only from the n
 
   app.document.querySelector("#helpToggle").click();
   assert.equal(app.document.querySelector("#helpStepTitle").textContent, "Choose how to enter");
+  app.document.querySelector("#helpClose").click();
+  app.document.querySelector("#changesToggle").click();
+  assert.equal(app.document.querySelector("#changesDialog").open, true);
+  assert.match(app.document.querySelector("#changesDialog").textContent, /Public sessions/);
+  app.document.querySelector("#changesClose").click();
+  assert.equal(app.document.querySelector("#changesDialog").open, false);
 });
 
 test("shows an invite confirmation dialog before joining from a query link", async () => {
@@ -448,6 +454,193 @@ test("runs create and accepts query-prefilled join setup without legacy claim", 
   await settle();
   assert.ok(app.requests.some(({ path }) => path === "/api/sessions"));
   assert.equal(JSON.parse(app.requests.filter(({ path }) => path === "/api/session/join").at(-1).options.body).code, "typed-code");
+});
+
+test("creates public sessions from setup", async () => {
+  const app = await mount({ respond: async (path, options = {}) => {
+    if (path === "/api/me") return json({ user: profile("new-user"), session: null });
+    if (path === "/api/sessions") return json({});
+    throw new Error(`Unexpected public create request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  app.document.querySelector("#createPublicSession").click();
+  await settle();
+
+  const body = JSON.parse(app.requests.find(({ path }) => path === "/api/sessions").options.body);
+  assert.deepEqual(body, { accessMode: "public" });
+});
+
+test("public query links enter read-only suggestion mode without Discord", async () => {
+  const storage = memoryStorage({ "tl-boss-tracker-public-guest-name:other-code": "OldName" });
+  const app = await mount({ url: "http://localhost:8787/?public=public-code", storage, respond: async (path, options = {}) => {
+    if (path === "/api/public/session/join") return json({
+      user: { id: "guest-1", displayName: "Scout" },
+      session: { id: "public-session", name: "Public", role: "publicGuest", accessMode: "public", canSuggest: true, canWrite: false }
+    });
+    if (path === "/api/public/guest") return json({ user: { id: "guest-1", displayName: JSON.parse(options.body).displayName } });
+    if (path === "/api/public/state") return json({});
+    throw new Error(`Unexpected public guest request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#appRoot").hidden, false);
+  assert.equal(app.document.querySelector("#killElite").textContent.trim(), "Suggest Elite defeated now");
+  app.document.querySelector('[data-tracker="normal"]').click();
+  assert.equal(app.document.querySelector("#killBoss").disabled, false);
+  assert.equal(app.document.querySelector("#killBoss").textContent.trim(), "Suggest boss defeated now");
+  assert.equal(app.document.querySelector("#editSpawnOverlay").disabled, true);
+  assert.match(app.document.querySelector("#sessionRole").textContent, /publicGuest/);
+  assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/public/session/join").options.body).code, "public-code");
+  assert.notEqual(JSON.parse(app.requests.find(({ path }) => path === "/api/public/session/join").options.body).displayName, "OldName");
+  assert.equal(new URL(app.window.location.href).searchParams.get("public"), "public-code");
+  assert.equal(app.document.querySelector("#aliasForm").hidden, false);
+  app.document.querySelector("#aliasInput").value = "Scout Two";
+  app.document.querySelector("#aliasForm").dispatchEvent(new app.window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/public/guest").options.body).displayName, "Scout Two");
+  assert.equal(storage.getItem("tl-boss-tracker-public-guest-name:public-code"), "Scout Two");
+  assert.equal(app.document.querySelector("#userDisplayName").textContent, "Scout Two");
+});
+
+test("public guests can suggest boss timers and next spawn locations", async () => {
+  const suggestions = [];
+  const app = await mount({ url: "http://localhost:8787/?public=public-code", respond: async (path, options = {}) => {
+    if (path === "/api/public/session/join") return json({
+      user: { id: "guest-1", displayName: "Scout" },
+      session: { id: "public-session", name: "Public", role: "publicGuest", accessMode: "public", canSuggest: true, canWrite: false }
+    });
+    if (path === "/api/public/state") return json({
+      1: { id: 1, kind: "normal", respawnAt: Date.now() + 45 * 60_000, respawnMinutes: 75 }
+    });
+    if (path === "/api/public/suggestions") {
+      suggestions.push(JSON.parse(options.body));
+      return json({ id: suggestions.length });
+    }
+    throw new Error(`Unexpected public suggestion request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+  app.document.querySelector('[data-tracker="normal"]').click();
+  await settle();
+
+  app.document.querySelector("#killBoss").click();
+  await settle();
+  assert.equal(suggestions.at(-1).kind, "kill_time");
+  assert.equal(suggestions.at(-1).recordId, "1");
+
+  const stage = app.document.querySelector("#mapStage");
+  stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 });
+  assert.equal(app.document.querySelector("#editNextSpawn").disabled, false);
+  app.document.querySelector("#editNextSpawn").click();
+  assert.equal(app.document.querySelector("#editSpawnOverlay").disabled, true);
+  stage.dispatchEvent(Object.assign(new app.window.Event("click", { bubbles: true }), { clientX: 120, clientY: 40 }));
+  await settle();
+
+  assert.equal(suggestions.at(-1).kind, "next_spawn");
+  assert.equal(suggestions.at(-1).recordId, "1");
+  assert.equal(suggestions.at(-1).payload.kind, "next-spawn");
+  assert.equal(suggestions.at(-1).payload.bossId, 1);
+  assert.equal(suggestions.at(-1).payload.points.length, 1);
+});
+
+test("public guests can suggest Elite locations and dungeon timers", async () => {
+  const suggestions = [];
+  const app = await mount({ url: "http://localhost:8787/?public=public-code", respond: async (path, options = {}) => {
+    if (path === "/api/public/session/join") return json({
+      user: { id: "guest-1", displayName: "Scout" },
+      session: { id: "public-session", name: "Public", role: "publicGuest", accessMode: "public", canSuggest: true, canWrite: false }
+    });
+    if (path === "/api/public/state") return json({
+      "elite:laslan": { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: Date.now() + 45 * 60_000, respawnMinutes: 240, lastLocationId: 1 }
+    });
+    if (path === "/api/public/suggestions") {
+      suggestions.push(JSON.parse(options.body));
+      return json({ id: suggestions.length });
+    }
+    throw new Error(`Unexpected public Elite suggestion request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#killElite").textContent.trim(), "Suggest Elite defeated now");
+  app.document.querySelector('#markers [data-id="2"]').click();
+  await settle();
+  assert.equal(suggestions.at(-1).kind, "location");
+  assert.equal(suggestions.at(-1).recordId, "elite:laslan");
+  assert.equal(suggestions.at(-1).payload.lastLocationId, 2);
+
+  app.document.querySelector("#killElite").click();
+  await settle();
+  assert.equal(suggestions.at(-1).kind, "kill_time");
+  assert.equal(suggestions.at(-1).recordId, "elite:laslan");
+
+  app.document.querySelector('[data-tracker="dungeon"]').click();
+  assert.equal(app.document.querySelector("#killBoss").textContent.trim(), "Suggest dungeon defeated now");
+  app.document.querySelector("#killBoss").click();
+  await settle();
+  assert.equal(suggestions.at(-1).kind, "kill_time");
+  assert.equal(suggestions.at(-1).recordId, "101");
+});
+
+test("public owners see and resolve selected timer suggestions", async () => {
+  let suggestions = [{
+    id: "s1",
+    kind: "location",
+    recordId: "elite:laslan",
+    timerRespawnAt: 123456,
+    payload: { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 123456, respawnMinutes: 240, lastLocationId: 2 },
+    actor: { displayName: "Scout" }
+  }];
+  const app = await mount({ respond: async (path, options = {}) => {
+    if (path === "/api/me") return json({
+      user: profile("owner"),
+      session: { id: "public-session", name: "Public", role: "owner", accessMode: "public" }
+    });
+    if (path === "/api/state") return json({
+      "elite:laslan": { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 123456, respawnMinutes: 240, lastLocationId: 1 }
+    });
+    if (path === "/api/session/suggestions") return json({ items: suggestions });
+    if (path === "/api/session/suggestions/s1/accept") {
+      suggestions = [];
+      return json({ id: "s1", status: "accepted", payload: { id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 123456, respawnMinutes: 240, lastLocationId: 2 } });
+    }
+    throw new Error(`Unexpected owner suggestion request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  assert.equal(app.document.querySelector("#suggestionAlert").hidden, false);
+  assert.equal(app.document.querySelector("#suggestionAlert b").textContent, "1");
+  assert.equal(app.document.querySelector("#suggestionsPanel").hidden, false);
+  assert.match(app.document.querySelector("#suggestionsPanel").textContent, /Guest suggestions for Laslan Elite/);
+  assert.match(app.document.querySelector("#suggestionsPanel").textContent, /Scout: location/);
+  app.document.querySelector('#suggestionsPanel [data-action="accept"]').click();
+  await settle();
+  assert.equal(app.document.querySelector("#suggestionsPanel").hidden, false);
+  assert.match(app.document.querySelector("#suggestionsPanel").textContent, /No pending suggestions/);
+  assert.equal(app.document.querySelector("#suggestionAlert").hidden, true);
+});
+
+test("public owners can rename the session with a 16 character label", async () => {
+  const app = await mount({ respond: async (path, options = {}) => {
+    if (path === "/api/me") return json({
+      user: profile("owner"),
+      session: { id: "public-session", name: "Public", role: "owner", accessMode: "public" }
+    });
+    if (path === "/api/state") return json({});
+    if (path === "/api/session/suggestions") return json({ items: [] });
+    if (path === "/api/session") return json({ id: "public-session", name: JSON.parse(options.body).name, accessMode: "public" });
+    throw new Error(`Unexpected public rename request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  app.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(app.document.querySelector("#publicSessionNameForm").hidden, false);
+  app.document.querySelector("#publicSessionName").value = "ServerCommunityLong";
+  app.document.querySelector("#publicSessionNameForm").dispatchEvent(new app.window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+
+  assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/session").options.body).name, "ServerCommunityL");
+  assert.equal(app.document.querySelector("#sessionLabel").textContent, "ServerCommunityL");
 });
 
 test("lets a signed-in user edit their in-game alias", async () => {

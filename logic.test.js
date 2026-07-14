@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canRefresh, clampNormalMinutes, clampZoom, createRequestGate, filterAlertRecords, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getRoleCapabilities, getSharedCacheKey, getStatus, migrateAlertPreference, migrateLegacyElites, normalizeEliteRecord, normalizeNormalRecord, reloadAfterRelease, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
+import { ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canEditNextSpawn, canRefresh, clampNormalMinutes, clampZoom, createRequestGate, filterAlertRecords, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getRoleCapabilities, getSharedCacheKey, getStatus, migrateAlertPreference, migrateLegacyElites, normalizeEliteRecord, normalizeNextSpawnRecord, normalizeNormalRecord, reloadAfterRelease, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
 
 test("rejects responses superseded by a newer request or invalidation", () => {
   const gate = createRequestGate();
@@ -27,6 +27,18 @@ test("derives editing and session actions from guest and member roles", () => {
   assert.deepEqual(getRoleCapabilities("shared", "owner"), { canEdit: true, isOwner: true, canLeave: false });
   assert.deepEqual(getRoleCapabilities("shared", "writer"), { canEdit: true, isOwner: false, canLeave: true });
   assert.deepEqual(getRoleCapabilities("shared", "reader"), { canEdit: false, isOwner: false, canLeave: true });
+  assert.deepEqual(getRoleCapabilities("publicGuest"), { canEdit: false, canSuggest: true, isOwner: false, canLeave: false });
+});
+
+test("normalizes next-spawn pins and only allows editing during matching cooldown", () => {
+  assert.deepEqual(normalizeNextSpawnRecord(1, { respawnAt: 123, points: [{ x: 1, y: 2 }, { x: 3, y: 4 }] }), {
+    id: "next:1", kind: "next-spawn", bossId: 1, respawnAt: 123, points: [{ x: 1, y: 2 }, { x: 3, y: 4 }]
+  });
+  assert.deepEqual(normalizeNextSpawnRecord(1, { respawnAt: 123, points: Array.from({ length: 8 }, () => ({ x: 1, y: 1 })) }).points, Array.from({ length: 7 }, () => ({ x: 1, y: 1 })));
+  assert.equal(canEditNextSpawn({ respawnAt: 9_000 }, { respawnAt: 9_000 }, 6_000), true);
+  assert.equal(canEditNextSpawn({ respawnAt: 9_000 }, { respawnAt: 8_000 }, 6_000), false);
+  assert.equal(canEditNextSpawn({ respawnAt: null }, { respawnAt: null }, 6_000), false);
+  assert.equal(canEditNextSpawn({ respawnAt: 5_000 }, { respawnAt: 5_000 }, 6_000), false);
 });
 
 test("migrates alert preferences and scopes alerts to all or Elite and dungeon records", () => {

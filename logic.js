@@ -31,6 +31,7 @@ export async function reloadAfterRelease(release, reload) {
 
 export const getRoleCapabilities = (mode, role) => ({
   canEdit: mode === "guest" || role === "owner" || role === "writer",
+  ...(mode === "publicGuest" ? { canSuggest: true } : {}),
   isOwner: mode === "shared" && role === "owner",
   canLeave: mode === "shared" && (role === "reader" || role === "writer")
 });
@@ -72,6 +73,23 @@ export function normalizeEliteRecord(region, value = {}) {
   };
   if (value.estimated === true) record.estimated = true;
   return record;
+}
+
+export function normalizeNextSpawnRecord(bossId, value = {}) {
+  return {
+    id: `next:${bossId}`,
+    kind: "next-spawn",
+    bossId,
+    respawnAt: Number.isInteger(value.respawnAt) ? value.respawnAt : null,
+    points: (Array.isArray(value.points) ? value.points : [])
+      .filter(({ x, y } = {}) => Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x <= 100 && y >= 0 && y <= 100)
+      .slice(0, 7)
+      .map(({ x, y }) => ({ x, y }))
+  };
+}
+
+export function canEditNextSpawn(boss, nextSpawn, now = Date.now()) {
+  return getStatus(boss?.respawnAt, now).state === "cooldown" && boss.respawnAt === nextSpawn?.respawnAt;
 }
 
 export function migrateLegacyElites(items, remote = {}) {

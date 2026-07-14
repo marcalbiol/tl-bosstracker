@@ -2,6 +2,7 @@ import { clampEliteMinutes, clampNormalMinutes } from "./logic.js";
 import { ZONES } from "./zones.js";
 
 const normalId = (id) => Number.isInteger(id) && ((id >= 1 && id <= 30) || (id >= 101 && id <= 109));
+const openWorldBossId = (id) => Number.isInteger(id) && id >= 1 && id <= 30;
 const dungeonId = (id) => Number.isInteger(id) && id >= 101 && id <= 109;
 const regions = new Set(["laslan", "stonegard", "talandre", "nix"]);
 const zoneRegions = new Map(ZONES.map(({ id, region }) => [id, region]));
@@ -19,6 +20,15 @@ export function validateStateUpdate(value) {
       !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 100 || y < 0 || y > 100
     )) throw new Error("Invalid overlay points");
     return { id: value.id, kind: "overlay", region: value.region, points: value.points.map(({ x, y }) => ({ x, y })) };
+  }
+
+  if (value.kind === "next-spawn") {
+    if (!openWorldBossId(value.bossId) || value.id !== `next:${value.bossId}`) throw new Error("Invalid next-spawn boss");
+    if (!Number.isInteger(value.respawnAt) || value.respawnAt < 0 || value.respawnAt > 8_640_000_000_000_000) throw new Error("Invalid respawnAt");
+    if (!Array.isArray(value.points) || value.points.length > 7 || value.points.some(({ x, y } = {}) =>
+      !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 100 || y < 0 || y > 100
+    )) throw new Error("Invalid next-spawn points");
+    return { id: value.id, kind: "next-spawn", bossId: value.bossId, respawnAt: value.respawnAt, points: value.points.map(({ x, y }) => ({ x, y })) };
   }
 
   validateRespawn(value.respawnAt);
