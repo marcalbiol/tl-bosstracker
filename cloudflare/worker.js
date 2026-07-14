@@ -16,6 +16,7 @@ import {
 const DISCORD_API = "https://discord.com/api/v10";
 const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
+const RATE_LIMIT_RETRY_AFTER_SECONDS = 60;
 const EXPECTED_UNIQUE_CONFLICT = /UNIQUE constraint failed:\s*(?:session_members\.user_id|boss_sessions\.owner_user_id)(?::|$)/i;
 
 class HttpError extends Error {
@@ -139,6 +140,19 @@ function operationMetadata(request, env) {
     userAgent: (request.headers.get("User-Agent") || "unknown").slice(0, 300),
     rayId: (request.headers.get("CF-Ray") || "unknown").slice(0, 100)
   };
+}
+
+async function enforceApiRateLimit(request, env) {
+  const { pathname } = new URL(request.url);
+  if (!pathname.startsWith("/api/") || !env.API_RATE_LIMITER) return null;
+  const token = parseCookie(request, SESSION_COOKIE);
+  const key = token
+    ? `session:${hashToken(token)}`
+    : `anon:${request.headers.get("CF-Connecting-IP") || "unknown"}`;
+  const { success } = await env.API_RATE_LIMITER.limit({ key });
+  if (success) return null;
+  console.warn(JSON.stringify({ event: "rate_limited", path: pathname, keyType: token ? "session" : "ip" }));
+  return json({ error: "Too many requests" }, 429, { "Retry-After": String(RATE_LIMIT_RETRY_AFTER_SECONDS) });
 }
 
 const changeCount = (result) => Number(result?.meta?.changes || 0);
@@ -720,6 +734,8 @@ async function route(request, env) {
 export default {
   async fetch(request, env) {
     try {
+      const rateLimited = await enforceApiRateLimit(request, env);
+      if (rateLimited) return withSecurityHeaders(rateLimited);
       return withSecurityHeaders(await route(request, env));
     } catch (error) {
       if (error instanceof HttpError) return withSecurityHeaders(json({ error: error.message, ...error.details }, error.status));

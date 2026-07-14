@@ -61,13 +61,14 @@ const user = ({ id = "100", sessionId = null, ownerId = null, canWrite = 0 } = {
   invite_generation: sessionId ? 1 : null
 });
 
-const envFor = (DB) => ({
+const envFor = (DB, extra = {}) => ({
   DB,
   ASSETS: { fetch: () => new Response("asset") },
   APP_ORIGIN: "https://tracker.example",
   DISCORD_CLIENT_ID: "client-id",
   DISCORD_CLIENT_SECRET: "client-secret",
-  SESSION_SECRET: "session-secret"
+  SESSION_SECRET: "session-secret",
+  ...extra
 });
 
 function request(path, { method = "GET", body, cookie = "raw-session", origin, headers = {} } = {}) {
@@ -156,6 +157,39 @@ test("adds security headers to static assets and API responses", async () => {
     assert.match(response.headers.get("Content-Security-Policy"), /default-src 'self'/);
     assert.match(response.headers.get("Content-Security-Policy"), /img-src 'self' https:\/\/cdn\.discordapp\.com data:/);
   }
+});
+
+test("rate limits API requests before touching D1", async () => {
+  const DB = fakeDb({ auth: user() });
+  const calls = [];
+  const env = envFor(DB, {
+    API_RATE_LIMITER: {
+      async limit(input) {
+        calls.push(input);
+        return { success: false };
+      }
+    }
+  });
+  const logs = [];
+  const originalWarn = console.warn;
+  try {
+    console.warn = (line) => logs.push(line);
+    const response = await worker.fetch(request("/api/me"), env);
+    assert.equal(response.status, 429);
+    assert.deepEqual(await response.json(), { error: "Too many requests" });
+    assert.equal(response.headers.get("Retry-After"), "60");
+    assert.equal(response.headers.get("X-Frame-Options"), "DENY");
+  } finally {
+    console.warn = originalWarn;
+  }
+
+  assert.match(calls[0].key, /^session:/);
+  assert.equal(calls[0].key.includes("raw-session"), false);
+  assert.equal(DB.history.length, 0);
+  assert.deepEqual(JSON.parse(logs[0]), { event: "rate_limited", path: "/api/me", keyType: "session" });
+
+  await worker.fetch(request("/", { cookie: null }), env);
+  assert.equal(calls.length, 1);
 });
 
 test("Discord provider and configuration failures are generic", async () => {
