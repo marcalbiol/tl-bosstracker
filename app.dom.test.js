@@ -80,6 +80,7 @@ test("boots through an awaitable hook and keeps guest mutations local", async ()
   await tick();
 
   assert.equal(app.document.querySelector("#appRoot").hidden, false);
+  assert.equal(app.document.querySelector("#editProfileName").hidden, true);
   assert.equal(app.requests.length, sharedRequests);
   assert.ok(JSON.parse(app.storage.getItem("tl-boss-tracker-guest-v1"))[1].respawnAt > Date.now());
 });
@@ -495,13 +496,21 @@ test("public query links enter read-only suggestion mode without Discord", async
   assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/public/session/join").options.body).code, "public-code");
   assert.notEqual(JSON.parse(app.requests.find(({ path }) => path === "/api/public/session/join").options.body).displayName, "OldName");
   assert.equal(new URL(app.window.location.href).searchParams.get("public"), "public-code");
-  assert.equal(app.document.querySelector("#aliasForm").hidden, false);
+  const nameDialog = app.document.querySelector("#nameDialog");
+  assert.equal(nameDialog.open, true);
+  assert.equal(app.document.querySelector("#aliasInput").value, "Scout");
+  app.document.querySelector("#cancelAlias").click();
+  assert.equal(nameDialog.open, false);
+  assert.equal(app.requests.some(({ path }) => path === "/api/public/guest"), false);
+  app.document.querySelector("#editProfileName").click();
+  assert.equal(nameDialog.open, true);
   app.document.querySelector("#aliasInput").value = "Scout Two";
   app.document.querySelector("#aliasForm").dispatchEvent(new app.window.Event("submit", { bubbles: true, cancelable: true }));
   await settle();
   assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/public/guest").options.body).displayName, "Scout Two");
   assert.equal(storage.getItem("tl-boss-tracker-public-guest-name:public-code"), "Scout Two");
   assert.equal(app.document.querySelector("#userDisplayName").textContent, "Scout Two");
+  assert.equal(nameDialog.open, false);
   app.document.querySelector("#logout").click();
   await settle();
   assert.equal(new URL(app.window.location.href).searchParams.has("public"), false);
@@ -528,6 +537,7 @@ test("offers an active public guest session from the home page", async () => {
   resume.click();
   await settle();
   assert.equal(app.document.querySelector("#appRoot").hidden, false);
+  assert.equal(Boolean(app.document.querySelector("#nameDialog").open), false);
   assert.equal(app.document.querySelector("#sessionLabel").textContent, "Public Hunt");
   assert.equal(new URL(app.window.location.href).searchParams.get("resume"), "public");
 
@@ -539,6 +549,7 @@ test("offers an active public guest session from the home page", async () => {
   } });
   await refreshed.module.appReady;
   assert.equal(refreshed.document.querySelector("#appRoot").hidden, false);
+  assert.equal(Boolean(refreshed.document.querySelector("#nameDialog").open), false);
   assert.equal(refreshed.document.querySelector("#sessionLabel").textContent, "Public Hunt");
   assert.equal(refreshed.document.querySelector("#logout").hidden, false);
   assert.equal(refreshed.document.querySelector("#logout").textContent, "Leave session");
@@ -547,6 +558,25 @@ test("offers an active public guest session from the home page", async () => {
   assert.equal(refreshed.document.querySelector("#authGate").hidden, false);
   assert.equal(new URL(refreshed.window.location.href).searchParams.has("resume"), false);
   assert.ok(refreshed.requests.some(({ path, options }) => path === "/api/public/session" && options.method === "DELETE"));
+});
+
+test("does not reopen the guest name dialog when a public link is refreshed", async () => {
+  const storage = memoryStorage();
+  const respond = async (path, options = {}) => {
+    if (path === "/api/public/session/join") return json({
+      user: { id: "guest-1", displayName: JSON.parse(options.body).displayName },
+      session: { id: "public-session", name: "Public", role: "publicGuest", accessMode: "public", canSuggest: true, canWrite: false }
+    });
+    if (path === "/api/public/state") return json({});
+    throw new Error(`Unexpected refreshed public link request: ${options.method || "GET"} ${path}`);
+  };
+  const first = await mount({ url: "http://localhost:8787/?public=public-code", storage, respond });
+  await first.module.appReady;
+  assert.equal(first.document.querySelector("#nameDialog").open, true);
+
+  const refreshed = await mount({ url: "http://localhost:8787/?public=public-code", storage, respond });
+  await refreshed.module.appReady;
+  assert.equal(Boolean(refreshed.document.querySelector("#nameDialog").open), false);
 });
 
 test("public guests can suggest boss timers and next spawn locations", async () => {
@@ -699,12 +729,16 @@ test("lets a signed-in user edit their in-game alias", async () => {
   await app.module.appReady;
 
   assert.match(app.document.querySelector("#userDisplayName").textContent, /discord-name/);
+  assert.equal(app.document.querySelector("#editProfileName").hidden, false);
+  app.document.querySelector("#editProfileName").click();
+  assert.equal(app.document.querySelector("#nameDialog").open, true);
   app.document.querySelector("#aliasInput").value = "Muraji";
   app.document.querySelector("#aliasForm").dispatchEvent(new app.window.Event("submit", { bubbles: true, cancelable: true }));
   await settle();
 
   assert.equal(JSON.parse(app.requests.find(({ path, options }) => path === "/api/me" && options.method === "PATCH").options.body).inGameAlias, "Muraji");
   assert.match(app.document.querySelector("#userDisplayName").textContent, /Muraji/);
+  assert.equal(app.document.querySelector("#nameDialog").open, false);
 });
 
 async function mountRole(role, extraRespond = null) {

@@ -83,11 +83,10 @@
           <button id="helpToggle" class="manual-refresh" type="button">Help</button>
           <div class="user-profile">
             <img id="userAvatar" alt="" hidden />
-            <span><strong id="userDisplayName">Guest</strong><small><span id="sessionLabel">This browser</span> · <span id="sessionRole">guest</span></small></span>
-            <form id="aliasForm" class="alias-form" hidden>
-              <input id="aliasInput" maxlength="40" placeholder="In-game alias" aria-label="In-game alias" />
-              <button type="submit">Save</button>
-            </form>
+            <span class="profile-copy">
+              <span class="profile-name"><strong id="userDisplayName">Guest</strong><button id="editProfileName" class="edit-profile-name" type="button" aria-label="Edit name" title="Edit name" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg></button></span>
+              <small><span id="sessionLabel">This browser</span> · <span id="sessionRole">guest</span></small>
+            </span>
           </div>
           <div class="session-chip"><button id="switchSession" type="button">Session</button><button id="logout" type="button">Log out</button></div>
         </div>
@@ -260,6 +259,21 @@
           <button id="cancelInviteJoin" type="button">Cancel</button>
           <button id="confirmInviteJoin" class="dialog-primary" type="button">Accept</button>
         </div>
+      </div>
+    </dialog>
+
+    <dialog id="nameDialog" class="help-dialog name-dialog" aria-labelledby="nameDialogTitle">
+      <div class="help-dialog-content">
+        <p class="eyebrow">Profile</p>
+        <h2 id="nameDialogTitle">Edit name</h2>
+        <form id="aliasForm">
+          <label class="sr-only" for="aliasInput">Name</label>
+          <input id="aliasInput" maxlength="40" placeholder="In-game alias" autocomplete="nickname" />
+          <div class="dialog-actions">
+            <button id="cancelAlias" type="button">Cancel</button>
+            <button class="dialog-primary" type="submit">Save</button>
+          </div>
+        </form>
       </div>
     </dialog>
 

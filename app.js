@@ -123,7 +123,7 @@ const elements = {
   notificationToggle: $("#notificationToggle"), notificationPanel: $("#notificationPanel"), notificationCount: $("#notificationCount"), notificationList: $("#notificationList"),
   spawnAlertScope: $("#spawnAlertScope"), imminentSpawnDialog: $("#imminentSpawnDialog"),
   suggestionsPanel: $("#suggestionsPanel"), suggestionAlert: $("#suggestionAlert"),
-  manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), aliasForm: $("#aliasForm"), aliasInput: $("#aliasInput"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), membersPanel: $("#membersPanel"), memberSessionName: $("#memberSessionName"), publicSessionNameForm: $("#publicSessionNameForm"), publicSessionName: $("#publicSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), publicAccessControls: $("#publicAccessControls"), generatePublicAccess: $("#generatePublicAccess"), copyPublicAccess: $("#copyPublicAccess"), publicAccessLink: $("#publicAccessLink"), publicAccessPin: $("#publicAccessPin"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), changesToggle: $("#changesToggle"), changesDialog: $("#changesDialog"), changesClose: $("#changesClose"), helpToggle: $("#helpToggle"), helpDialog: $("#helpDialog"), helpStepTitle: $("#helpStepTitle"), helpProgress: $("#helpProgress"), helpBack: $("#helpBack"), helpNext: $("#helpNext"), helpClose: $("#helpClose"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
+  manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), editProfileName: $("#editProfileName"), nameDialog: $("#nameDialog"), nameDialogTitle: $("#nameDialogTitle"), aliasForm: $("#aliasForm"), aliasInput: $("#aliasInput"), cancelAlias: $("#cancelAlias"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), membersPanel: $("#membersPanel"), memberSessionName: $("#memberSessionName"), publicSessionNameForm: $("#publicSessionNameForm"), publicSessionName: $("#publicSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), publicAccessControls: $("#publicAccessControls"), generatePublicAccess: $("#generatePublicAccess"), copyPublicAccess: $("#copyPublicAccess"), publicAccessLink: $("#publicAccessLink"), publicAccessPin: $("#publicAccessPin"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), changesToggle: $("#changesToggle"), changesDialog: $("#changesDialog"), changesClose: $("#changesClose"), helpToggle: $("#helpToggle"), helpDialog: $("#helpDialog"), helpStepTitle: $("#helpStepTitle"), helpProgress: $("#helpProgress"), helpBack: $("#helpBack"), helpNext: $("#helpNext"), helpClose: $("#helpClose"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
   respawnInput: $("#respawnInput"), estimatedTime: $("#estimatedTime"), estimatedTimeLabel: $("#estimatedTimeLabel"), toast: $("#toast")
 };
 const mutationControls = ["#killElite", "#estimateElite", "#editEliteTime", "#resetElite", "#eliteMinutes", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#editNextSpawn", "#restoreSpawnOverlay", "#saveTime"];
@@ -306,7 +306,7 @@ function stopTracker() {
   initialized = false;
   elements.appRoot.hidden = true;
   elements.imminentSpawnDialog.hidden = true;
-  [elements.sessionPanel, elements.historyPanel, elements.changesDialog, elements.helpDialog, elements.timeDialog, elements.inviteDialog, elements.dungeonLocationDialog].forEach((dialog) => {
+  [elements.sessionPanel, elements.historyPanel, elements.changesDialog, elements.helpDialog, elements.timeDialog, elements.inviteDialog, elements.nameDialog, elements.dungeonLocationDialog].forEach((dialog) => {
     if (dialog.open) dialog.close();
   });
 }
@@ -879,9 +879,7 @@ async function showTracker() {
   elements.sessionLabel.textContent = sessionMode === "guest" ? "This browser" : activeSession.name;
   elements.sessionRole.textContent = sessionMode === "guest" ? "guest" : activeSession.role;
   elements.userDisplayName.textContent = sessionMode === "guest" ? "Guest" : profileLabel(currentUser);
-  elements.aliasForm.hidden = !["shared", "publicGuest"].includes(sessionMode);
-  elements.aliasInput.placeholder = sessionMode === "publicGuest" ? "Guest name" : "In-game alias";
-  elements.aliasInput.value = sessionMode === "publicGuest" ? currentUser?.displayName || "" : currentUser?.inGameAlias || "";
+  elements.editProfileName.hidden = !["shared", "publicGuest"].includes(sessionMode);
   elements.userAvatar.hidden = sessionMode !== "shared";
   if (currentUser) {
     elements.userAvatar.src = currentUser.avatarUrl;
@@ -918,15 +916,17 @@ async function joinPublicFromUrl() {
   localStorage.removeItem(guestModeKey);
   const code = publicCodeFromUrl();
   const nameKey = publicGuestNameStorageKey(code);
-  const displayName = localStorage.getItem(nameKey) || `Guest-${Math.random().toString(36).slice(2, 6)}`;
-  localStorage.setItem(nameKey, displayName);
+  const savedName = localStorage.getItem(nameKey);
+  const displayName = savedName || `Guest-${Math.random().toString(36).slice(2, 6)}`;
   try {
     const result = await api("/api/public/session/join", { method: "POST", body: { code, displayName } });
+    localStorage.setItem(nameKey, result.user.displayName);
     currentUser = result.user;
     activeSession = result.session;
     confirmedState = {};
     sharedStateReady = false;
-    return showTracker();
+    await showTracker();
+    if (!savedName) openNameDialog();
   } catch (error) {
     showLogin("Could not join the public session.");
   }
@@ -1199,7 +1199,7 @@ elements.cancelInviteJoin.addEventListener("click", async () => {
 });
 elements.aliasForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const button = elements.aliasForm.querySelector("button");
+  const button = elements.aliasForm.querySelector('[type="submit"]');
   button.disabled = true;
   try {
     if (sessionMode === "publicGuest") {
@@ -1209,12 +1209,14 @@ elements.aliasForm.addEventListener("submit", async (event) => {
       localStorage.setItem(publicGuestNameStorageKey(), currentUser.displayName);
       elements.aliasInput.value = currentUser.displayName;
       elements.userDisplayName.textContent = currentUser.displayName;
+      elements.nameDialog.close();
       notify("Name saved");
       return;
     }
     const result = await api("/api/me", { method: "PATCH", body: { inGameAlias: elements.aliasInput.value } });
     currentUser = result.user;
     elements.userDisplayName.textContent = profileLabel(currentUser);
+    elements.nameDialog.close();
     notify("Alias saved");
   } catch (error) {
     await handleApiFailure(error);
@@ -1222,6 +1224,18 @@ elements.aliasForm.addEventListener("submit", async (event) => {
     button.disabled = false;
   }
 });
+
+function openNameDialog() {
+  const isPublicGuest = sessionMode === "publicGuest";
+  elements.nameDialogTitle.textContent = isPublicGuest ? "Choose your guest name" : "Edit in-game alias";
+  elements.aliasInput.placeholder = isPublicGuest ? "Guest name" : "In-game alias";
+  elements.aliasInput.value = isPublicGuest ? currentUser?.displayName || "" : currentUser?.inGameAlias || "";
+  if (!elements.nameDialog.open) elements.nameDialog.showModal();
+  elements.aliasInput.focus?.();
+}
+
+elements.editProfileName.addEventListener("click", openNameDialog);
+elements.cancelAlias.addEventListener("click", () => elements.nameDialog.close());
 elements.logout.addEventListener("click", logout);
 elements.setupLogout.addEventListener("click", logout);
 elements.generateInvite.addEventListener("click", async () => {
