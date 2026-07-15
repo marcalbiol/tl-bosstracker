@@ -16,6 +16,8 @@
       <p class="eyebrow">Solisium field records</p>
       <h1 id="authTitle">TL Boss Tracker</h1>
       <p class="auth-copy">Track shared timers with your Discord identity or use a private browser session.</p>
+      <button id="resumePublicSession" class="discord-login" type="button" hidden></button>
+      <div id="resumePublicDivider" class="auth-divider" hidden><span>or</span></div>
       <a id="discordLogin" class="discord-login" href="/api/auth/discord">Continue with Discord</a>
       <div class="auth-divider"><span>or</span></div>
       <button id="guestLogin" class="guest-login" type="button">Continue as guest</button>
@@ -131,8 +133,8 @@
           <section id="eliteView" class="elite-view">
             <header class="elite-intro">
               <div><p class="eyebrow">Territory timers</p><h2>One Elite per territory</h2></div>
-              <strong>04:00:00</strong>
-              <p>Laslan and Stonegard keep the confirmed 4 hour cycle. Talandre and Nix start at 4 hours, but your group can edit the estimate.</p>
+              <strong>04:00:00 / 06:00:00</strong>
+              <p>Laslan and Stonegard default to 4 hours. Talandre and Nix default to 6 hours, and your group can edit the estimate.</p>
             </header>
             <div id="eliteCards" class="elite-cards" aria-label="Elite territory timers"></div>
             <section class="elite-control" aria-live="polite">
@@ -220,9 +222,9 @@
           <input id="publicSessionName" maxlength="16" placeholder="Session name" aria-label="Public session name" />
           <button type="submit">Save</button>
         </form>
-        <div class="invite-actions"><button id="generateInvite" type="button">Generate invite link</button><button id="copyInvite" type="button" hidden>Copy link</button></div>
+        <div class="invite-actions"><button id="generateInvite" type="button">Invite Discord user</button><button id="copyInvite" type="button" hidden>Copy link</button></div>
         <output id="inviteLink" class="invite-link"></output>
-        <div id="publicAccessControls" class="invite-actions" hidden><button id="generatePublicAccess" type="button">Generate public link + PIN</button><button id="copyPublicAccess" type="button" hidden>Copy public link</button></div>
+        <div id="publicAccessControls" class="invite-actions" hidden><button id="generatePublicAccess" type="button">Invite guest (link + PIN)</button><button id="copyPublicAccess" type="button" hidden>Copy public link</button></div>
         <output id="publicAccessLink" class="invite-link"></output>
         <output id="publicAccessPin" class="invite-link"></output>
         <button id="deleteSession" class="danger-button" type="button">Delete session</button>

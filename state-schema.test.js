@@ -9,6 +9,9 @@ test("accepts only known timer and elite fields", () => {
   assert.deepEqual(validateStateUpdate({ id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 456, lastLocationId: 2 }), {
     id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 456, lastLocationId: 2, respawnMinutes: 240
   });
+  assert.deepEqual(validateStateUpdate({ id: "elite:nix", kind: "elite", region: "nix", respawnAt: 456, lastLocationId: 26 }), {
+    id: "elite:nix", kind: "elite", region: "nix", respawnAt: 456, lastLocationId: 26, respawnMinutes: 360
+  });
   assert.deepEqual(validateStateUpdate({ id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 456, lastLocationId: 2, estimated: true }), {
     id: "elite:laslan", kind: "elite", region: "laslan", respawnAt: 456, lastLocationId: 2, respawnMinutes: 240, estimated: true
   });

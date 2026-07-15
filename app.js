@@ -15,6 +15,7 @@ import {
   getImminentAlerts,
   getNextBosses,
   getNextBossesLabel,
+  getEliteRespawnMinutes,
   getRespawnAt,
   getRoleCapabilities,
   getSharedCacheKey,
@@ -105,12 +106,13 @@ const historyRequests = createRequestGate();
 let sharedStateReady = sessionMode === "guest";
 let sharedStateBusy = false;
 let inviteBusy = false;
+let resumablePublicSession = null;
 let historyLoading = false;
 let pendingSuggestions = [];
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
-  authGate: $("#authGate"), discordLogin: $("#discordLogin"), guestLogin: $("#guestLogin"), authError: $("#authError"), sessionSetup: $("#sessionSetup"), setupAvatar: $("#setupAvatar"), setupUser: $("#setupUser"), setupError: $("#setupError"), createSession: $("#createSession"), createPublicSession: $("#createPublicSession"), joinForm: $("#joinForm"), joinCode: $("#joinCode"), setupLogout: $("#setupLogout"), inviteDialog: $("#inviteDialog"), inviteDialogText: $("#inviteDialogText"), confirmInviteJoin: $("#confirmInviteJoin"), cancelInviteJoin: $("#cancelInviteJoin"), appRoot: $("#appRoot"),
+  authGate: $("#authGate"), discordLogin: $("#discordLogin"), guestLogin: $("#guestLogin"), resumePublicSession: $("#resumePublicSession"), resumePublicDivider: $("#resumePublicDivider"), authError: $("#authError"), sessionSetup: $("#sessionSetup"), setupAvatar: $("#setupAvatar"), setupUser: $("#setupUser"), setupError: $("#setupError"), createSession: $("#createSession"), createPublicSession: $("#createPublicSession"), joinForm: $("#joinForm"), joinCode: $("#joinCode"), setupLogout: $("#setupLogout"), inviteDialog: $("#inviteDialog"), inviteDialogText: $("#inviteDialogText"), confirmInviteJoin: $("#confirmInviteJoin"), cancelInviteJoin: $("#cancelInviteJoin"), appRoot: $("#appRoot"),
   markers: $("#markers"), spawnOverlay: $("#spawnOverlay"), toggleSpawnOverlay: $("#toggleSpawnOverlay"), editSpawnOverlay: $("#editSpawnOverlay"), editNextSpawn: $("#editNextSpawn"), restoreSpawnOverlay: $("#restoreSpawnOverlay"), overlayEditor: $("#overlayEditor"), mapImage: $("#mapImage"), mapStage: $("#mapStage"), mapViewport: $("#mapViewport"),
   dungeonBoard: $("#dungeonBoard"), dungeonLocationDialog: $("#dungeonLocationDialog"), dungeonLocationTitle: $("#dungeonLocationTitle"), dungeonLocationImage: $("#dungeonLocationImage"), dungeonLocationError: $("#dungeonLocationError"), zoomControls: $("#zoomControls"), mapLegend: $("#mapLegend"), mapError: $("#mapError"),
   eliteView: $("#eliteView"), normalView: $("#normalView"), eliteCards: $("#eliteCards"), eliteName: $("#eliteName"),
@@ -217,7 +219,7 @@ function recordLocation(record) {
 }
 
 function eliteIsEstimated(elite) {
-  return elite.estimated === true || !confirmedEliteRegions.has(elite.region) || elite.respawnMinutes !== ELITE_RESPAWN_MINUTES;
+  return elite.estimated === true || elite.respawnMinutes !== getEliteRespawnMinutes(elite.region);
 }
 
 function eliteRuleCopy(elite) {
@@ -226,8 +228,8 @@ function eliteRuleCopy(elite) {
       ? { badge: "Confirmed", text: "4 hour respawn after defeat" }
       : { badge: "Override", text: `${elite.respawnMinutes} minute override for this territory` };
   }
-  return elite.respawnMinutes === ELITE_RESPAWN_MINUTES
-    ? { badge: "Default", text: "4 hour starting estimate until your group confirms a timer" }
+  return elite.respawnMinutes === getEliteRespawnMinutes(elite.region)
+    ? { badge: "Default", text: `${elite.respawnMinutes / 60} hour starting estimate until your group confirms a timer` }
     : { badge: "Estimate", text: `${elite.respawnMinutes} minute estimate set by your group` };
 }
 
@@ -304,7 +306,20 @@ function showLogin(message = "", options = {}) {
   elements.sessionSetup.hidden = true;
   elements.authGate.hidden = false;
   elements.authError.textContent = message;
+  resumablePublicSession = null;
+  elements.resumePublicSession.hidden = true;
+  elements.resumePublicDivider.hidden = true;
+  setPublicResume(false);
   if (inviteCodeFromUrl()) openInviteDialog();
+}
+
+async function loadPublicResume() {
+  try {
+    resumablePublicSession = await api("/api/public/session", { cache: "no-store" });
+    elements.resumePublicSession.textContent = `Continue "${resumablePublicSession.session.name}"`;
+    elements.resumePublicSession.hidden = false;
+    elements.resumePublicDivider.hidden = false;
+  } catch { resumablePublicSession = null; }
 }
 
 function inviteCodeFromUrl() {
@@ -321,6 +336,39 @@ function publicCodeFromUrl() {
 
 function hasPublicCode() {
   return Boolean(publicCodeFromUrl());
+}
+
+function hasPublicResume() {
+  return new URL(location.href).searchParams.get("resume") === "public";
+}
+
+function setPublicResume(enabled) {
+  const url = new URL(location.href);
+  if (enabled) url.searchParams.set("resume", "public");
+  else url.searchParams.delete("resume");
+  history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+function clearPublicAccessFromUrl() {
+  const url = new URL(location.href);
+  url.searchParams.delete("public");
+  url.searchParams.delete("resume");
+  history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+async function resumePublicSession(result = null) {
+  try {
+    const resumed = result || await api("/api/public/session", { cache: "no-store" });
+    clearSharedState();
+    sessionMode = "publicGuest";
+    localStorage.removeItem(guestModeKey);
+    currentUser = resumed.user;
+    activeSession = resumed.session;
+    confirmedState = {};
+    sharedStateReady = false;
+    setPublicResume(true);
+    return showTracker();
+  } catch { showLogin("Could not resume the public session."); }
 }
 
 function clearInviteFromUrl() {
@@ -775,8 +823,8 @@ function renderNotifications(now) {
     const status = getStatus(record.respawnAt, now);
     const isElite = record.kind === "elite";
     const title = recordLabel(record);
-    const eliteContext = isElite ? `Elite territory · ${eliteIsEstimated(record) ? `${record.respawnMinutes} min estimate` : "confirmed 4h"}` : null;
-    const context = isElite ? "Elite territory · confirmed 4h" : record.contentType === "dungeon" ? "Dungeon · confirmed 4h" : `${REGIONS[record.region].label} · normal estimate`;
+    const eliteContext = isElite ? `Elite territory · ${eliteIsEstimated(record) ? `${record.respawnMinutes} min estimate` : `${record.respawnMinutes / 60}h default`}` : null;
+    const context = isElite ? `Elite territory · ${record.respawnMinutes / 60}h default` : record.contentType === "dungeon" ? "Dungeon · confirmed 4h" : `${REGIONS[record.region].label} · normal estimate`;
     return `<button class="notification-record" data-record-id="${record.id}"><span class="list-state ${status.state}"></span><span><strong>${title}</strong><small>${eliteContext || context}</small></span><time>${status.ready ? `AVAILABLE +${formatDuration(status.elapsed)}` : formatDuration(status.remaining)}</time></button>`;
   }).join("") : "<p>No records yet.</p>";
 }
@@ -826,7 +874,8 @@ async function showTracker() {
   }
   elements.manualRefresh.hidden = sessionMode === "guest";
   elements.historyToggle.hidden = sessionMode !== "shared";
-  elements.logout.hidden = sessionMode !== "shared";
+  elements.logout.hidden = sessionMode === "guest";
+  elements.logout.textContent = sessionMode === "publicGuest" ? "Leave session" : "Log out";
   elements.switchSession.textContent = sessionMode === "shared" ? "Session" : "Sign in";
   setMapSurface();
   if (!initialized) {
@@ -843,6 +892,7 @@ async function showTracker() {
 
 async function checkAuth() {
   if (hasPublicCode()) return joinPublicFromUrl();
+  if (hasPublicResume()) return resumePublicSession();
   if (sessionMode === "guest" && !hasInviteCode()) return showTracker();
   return refreshMe();
 }
@@ -902,7 +952,10 @@ async function refreshMe() {
     sharedStateBusy = false;
     return showTracker();
   } catch (error) {
-    if (error?.status === 401) return showLogin();
+    if (error?.status === 401) {
+      showLogin();
+      return loadPublicResume();
+    }
     showLogin("Could not load your Discord session. Please try again.");
   }
 }
@@ -923,12 +976,16 @@ async function completeSetup(path, body) {
 }
 
 async function logout() {
+  const publicSession = sessionMode === "publicGuest";
   let message = "";
   try {
-    await api("/api/auth", { method: "DELETE" });
+    await api(publicSession ? "/api/public/session" : "/api/auth", { method: "DELETE" });
   } catch (error) {
-    if (error?.status !== 401) message = "Signed out locally, but the server logout could not be confirmed.";
+    if (error?.status !== 401) message = publicSession
+      ? "Left locally, but the server could not confirm it."
+      : "Signed out locally, but the server logout could not be confirmed.";
   } finally {
+    if (publicSession) clearPublicAccessFromUrl();
     localStorage.removeItem(guestModeKey);
     sessionMode = "shared";
     showLogin(message, { keepInvite: true });
@@ -937,9 +994,17 @@ async function logout() {
 
 function profileNode(profile) {
   const wrapper = document.createElement("span");
-  const avatar = document.createElement("img");
-  avatar.src = profile.avatarUrl;
-  avatar.alt = "";
+  const avatar = document.createElement(profile.avatarUrl ? "img" : "span");
+  if (profile.avatarUrl) {
+    avatar.src = profile.avatarUrl;
+    avatar.alt = "";
+  } else {
+    const emojis = ["⚔️", "🛡️", "🧭", "🔥", "⚡", "🌙"];
+    const index = [...String(profile.id)].reduce((sum, character) => sum + character.codePointAt(0), 0) % emojis.length;
+    avatar.className = "guest-avatar";
+    avatar.textContent = emojis[index];
+    avatar.setAttribute("aria-hidden", "true");
+  }
   const name = document.createElement("strong");
   name.textContent = profileLabel(profile);
   wrapper.append(avatar, name);
@@ -1053,6 +1118,11 @@ elements.guestLogin.addEventListener("click", async () => {
   localStorage.setItem(guestModeKey, "guest");
   applyStoredState(readStorage(guestStorageKey));
   await showTracker();
+});
+
+elements.resumePublicSession.addEventListener("click", async () => {
+  if (!resumablePublicSession) return;
+  await resumePublicSession(resumablePublicSession);
 });
 
 elements.switchSession.addEventListener("click", () => {
