@@ -62,6 +62,18 @@ test("visually separates session management from logout", async () => {
   assert.match(css, /#logout\s*\{[^}]*border-top:[^}]*color:/s);
 });
 
+test("keeps profile name editing behind a stable pencil control", async () => {
+  const [html, css] = await Promise.all([
+    readFile(new URL("./index.html", import.meta.url), "utf8"),
+    readFile(new URL("./styles.css", import.meta.url), "utf8")
+  ]);
+  assert.match(html, /id="editProfileName"[^>]*aria-label="Edit name"/);
+  assert.match(html, /id="nameDialog"/);
+  assert.match(html, /id="cancelAlias"/);
+  assert.match(css, /\.edit-profile-name\s*\{[^}]*width:\s*24px[^}]*height:\s*24px/s);
+  assert.match(css, /\.edit-profile-name:focus-visible/);
+});
+
 test("releases shared reset state before reloading after a failed reset", async () => {
   const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
   const handler = app.slice(app.indexOf('$("#resetNormalTimers")'), app.indexOf("function openTimeDialog"));

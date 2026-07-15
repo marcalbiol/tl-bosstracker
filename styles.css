@@ -89,6 +89,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .user-profile span, .user-profile strong, .user-profile small { display: block; min-width: 0; }
 .user-profile strong { max-width: 135px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px var(--body); }
 .user-profile small { max-width: 165px; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font: 500 10px var(--utility); text-transform: capitalize; }
+.user-profile .profile-name { display: flex; align-items: center; gap: 3px; }
+.edit-profile-name { display: grid; width: 24px; height: 24px; flex: 0 0 24px; place-items: center; padding: 0; border: 1px solid transparent; background: transparent; color: var(--muted); }
+.edit-profile-name svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.edit-profile-name:hover, .edit-profile-name:focus-visible { border-color: #64533a; color: var(--brass-light); }
 .alias-form { display: flex; align-items: center; gap: 4px; }
 .alias-form input { width: 108px; height: 27px; padding: 0 7px; border: 1px solid #504531; background: #121521; font: 500 11px var(--body); }
 .alias-form button { height: 27px; padding: 0 7px; border: 1px solid #64533a; background: #1a1d31; font: 600 10px var(--utility); text-transform: uppercase; }
@@ -320,6 +324,8 @@ dialog input { width: 100%; height: 43px; padding: 0 11px; border: 1px solid #5d
 .help-dialog { width: min(520px, calc(100vw - 32px)); }
 .help-dialog-content { padding: 26px; }
 .help-dialog h2 { margin-top: 7px; }
+.name-dialog input { margin-top: 19px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .help-dialog article { min-height: 105px; margin-top: 18px; padding: 16px; border: 1px solid #47445b; background: linear-gradient(135deg, #1a1d31, #11141f); }
 .help-dialog article p { margin: 0; color: #c5bcad; line-height: 1.65; }
 .changes-list { margin: 0; padding-left: 18px; color: #c5bcad; line-height: 1.65; }

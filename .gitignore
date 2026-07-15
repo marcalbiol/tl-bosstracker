@@ -39,3 +39,4 @@ Thumbs.db
 
 # Codex planning artifacts
 docs/superpowers/
+.worktrees/
