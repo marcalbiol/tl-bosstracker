@@ -1,4 +1,5 @@
 export const ELITE_RESPAWN_MINUTES = 240;
+export const LONG_ELITE_RESPAWN_MINUTES = 360;
 export const DUNGEON_RESPAWN_MINUTES = 240;
 export const SHARED_STATE_POLL_MS = 120_000;
 export const MANUAL_REFRESH_COOLDOWN_MS = 15_000;
@@ -14,6 +15,7 @@ export const clampEliteMinutes = (value) => Math.min(1440, Math.max(
   1,
   Math.round(Number(value) || ELITE_RESPAWN_MINUTES)
 ));
+export const getEliteRespawnMinutes = (region) => region === "talandre" || region === "nix" ? LONG_ELITE_RESPAWN_MINUTES : ELITE_RESPAWN_MINUTES;
 
 export function createRequestGate() {
   let generation = 0;
@@ -31,7 +33,7 @@ export async function reloadAfterRelease(release, reload) {
 
 export const getRoleCapabilities = (mode, role) => ({
   canEdit: mode === "guest" || role === "owner" || role === "writer",
-  ...(mode === "publicGuest" ? { canSuggest: true } : {}),
+  ...(mode === "publicGuest" ? { canSuggest: role !== "writer" } : {}),
   isOwner: mode === "shared" && role === "owner",
   canLeave: mode === "shared" && (role === "reader" || role === "writer")
 });
@@ -69,7 +71,7 @@ export function normalizeEliteRecord(region, value = {}) {
     region,
     respawnAt: value.respawnAt ?? null,
     lastLocationId: value.lastLocationId ?? null,
-    respawnMinutes: clampEliteMinutes(value.respawnMinutes)
+    respawnMinutes: clampEliteMinutes(value.respawnMinutes ?? getEliteRespawnMinutes(region))
   };
   if (value.estimated === true) record.estimated = true;
   return record;

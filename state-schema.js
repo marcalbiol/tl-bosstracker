@@ -1,4 +1,4 @@
-import { clampEliteMinutes, clampNormalMinutes } from "./logic.js";
+import { clampEliteMinutes, clampNormalMinutes, getEliteRespawnMinutes } from "./logic.js";
 import { ZONES } from "./zones.js";
 
 const normalId = (id) => Number.isInteger(id) && ((id >= 1 && id <= 30) || (id >= 101 && id <= 109));
@@ -44,7 +44,7 @@ export function validateStateUpdate(value) {
       region,
       respawnAt: value.respawnAt,
       lastLocationId,
-      respawnMinutes: clampEliteMinutes(value.respawnMinutes),
+      respawnMinutes: clampEliteMinutes(value.respawnMinutes ?? getEliteRespawnMinutes(region)),
       ...(value.estimated === true ? { estimated: true } : {})
     };
   }

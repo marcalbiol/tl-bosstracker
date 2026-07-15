@@ -61,6 +61,18 @@ const user = ({ id = "100", sessionId = null, ownerId = null, canWrite = 0 } = {
   invite_generation: sessionId ? 1 : null
 });
 
+const publicGuest = ({ id = "guest-1", sessionId = "s1", canWrite = 0 } = {}) => ({
+  guest_id: id,
+  display_name: "Guest One",
+  session_id: sessionId,
+  session_name: "Indomitable",
+  owner_user_id: "100",
+  can_write: canWrite,
+  last_write_at: 1234,
+  access_mode: "public",
+  public_generation: 1
+});
+
 const envFor = (DB, extra = {}) => ({
   DB,
   ASSETS: { fetch: () => new Response("asset") },
@@ -400,6 +412,77 @@ test("owner membership controls revoke permissions and invalidate invites atomic
   assert.equal((await worker.fetch(request("/api/session/membership", { method: "DELETE" }), envFor(readerLeave))).status, 200);
   const owner = fakeDb({ auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }) });
   assert.equal((await worker.fetch(request("/api/session/membership", { method: "DELETE" }), envFor(owner))).status, 403);
+});
+
+test("owners manage public guests and writer guests can update shared state", async () => {
+  const ownerDb = fakeDb({
+    auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }),
+    all: {
+      "FROM session_members": [{ user_id: "100", username: "marc", global_name: "Marc", avatar_hash: "avatar", can_write: 1 }],
+      "FROM public_session_guests": [{ id: "guest-1", display_name: "Guest One", can_write: 0, created_at: 10, last_seen_at: 20 }]
+    }
+  });
+  const members = await worker.fetch(request("/api/session/members"), envFor(ownerDb));
+  assert.equal(members.status, 200);
+  assert.deepEqual((await members.json()).members.map(({ id, role, canWrite }) => ({ id, role, canWrite })), [
+    { id: "100", role: "owner", canWrite: true },
+    { id: "guest-1", role: "reader", canWrite: false }
+  ]);
+
+  ownerDb.history.length = 0;
+  assert.equal((await worker.fetch(request("/api/session/members/guest-1", { method: "PATCH", body: { canWrite: true } }), envFor(ownerDb))).status, 200);
+  assert.ok(lastBatch(ownerDb).some(({ sql }) => sql.includes("UPDATE public_session_guests SET can_write")));
+
+  ownerDb.history.length = 0;
+  assert.equal((await worker.fetch(request("/api/session/members/guest-1", { method: "DELETE" }), envFor(ownerDb))).status, 200);
+  assert.ok(lastBatch(ownerDb).some(({ sql }) => sql.includes("UPDATE public_session_guests SET removed_at")));
+
+  const writerDb = fakeDb({ first: { "FROM public_session_guests g": publicGuest({ canWrite: 1 }) } });
+  const updated = await worker.fetch(request("/api/state", {
+    method: "PATCH",
+    cookie: null,
+    headers: { Cookie: "tl_public_boss_session=public-raw" },
+    body: { id: 1, kind: "normal", respawnAt: 10, respawnMinutes: 150 }
+  }), envFor(writerDb));
+  assert.equal(updated.status, 200);
+  const statements = lastBatch(writerDb);
+  assert.ok(statements.some(({ sql }) => sql.includes("INSERT INTO session_timers")));
+  assert.ok(statements.some(({ sql }) => sql.includes("public_session_guests") && sql.includes("can_write = 1")));
+
+  const readerDb = fakeDb({ first: { "FROM public_session_guests g": publicGuest({ canWrite: 0 }) } });
+  assert.equal((await worker.fetch(request("/api/state", {
+    method: "PATCH",
+    cookie: null,
+    headers: { Cookie: "tl_public_boss_session=public-raw" },
+    body: { id: 1, kind: "normal", respawnAt: 10, respawnMinutes: 150 }
+  }), envFor(readerDb))).status, 403);
+});
+
+test("an active public guest can resume its session without the invite link", async () => {
+  const DB = fakeDb({ first: { "FROM public_session_guests g": publicGuest() } });
+  const response = await worker.fetch(request("/api/public/session", {
+    cookie: null,
+    headers: { Cookie: "tl_public_boss_session=public-raw" }
+  }), envFor(DB));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    user: { id: "guest-1", displayName: "Guest One" },
+    session: { id: "s1", name: "Indomitable", role: "publicGuest", canWrite: false, canSuggest: true, isOwner: false, lastWriteAt: 1234, accessMode: "public" }
+  });
+});
+
+test("a public guest can leave and clear its session cookie", async () => {
+  const DB = fakeDb({ first: { "FROM public_session_guests g": publicGuest() } });
+  const response = await worker.fetch(request("/api/public/session", {
+    method: "DELETE",
+    cookie: null,
+    headers: { Cookie: "tl_public_boss_session=public-raw" }
+  }), envFor(DB));
+
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("set-cookie"), /tl_public_boss_session=;.*Max-Age=0/i);
+  assert.ok(lastBatch(DB).some(({ sql }) => sql.includes("DELETE FROM public_session_guests")));
 });
 
 test("members see sanitized, cursor-paginated audit records", async () => {

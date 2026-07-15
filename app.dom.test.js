@@ -474,6 +474,7 @@ test("creates public sessions from setup", async () => {
 test("public query links enter read-only suggestion mode without Discord", async () => {
   const storage = memoryStorage({ "tl-boss-tracker-public-guest-name:other-code": "OldName" });
   const app = await mount({ url: "http://localhost:8787/?public=public-code", storage, respond: async (path, options = {}) => {
+    if (path === "/api/public/session" && options.method === "DELETE") return json({ left: true });
     if (path === "/api/public/session/join") return json({
       user: { id: "guest-1", displayName: "Scout" },
       session: { id: "public-session", name: "Public", role: "publicGuest", accessMode: "public", canSuggest: true, canWrite: false }
@@ -501,6 +502,51 @@ test("public query links enter read-only suggestion mode without Discord", async
   assert.equal(JSON.parse(app.requests.find(({ path }) => path === "/api/public/guest").options.body).displayName, "Scout Two");
   assert.equal(storage.getItem("tl-boss-tracker-public-guest-name:public-code"), "Scout Two");
   assert.equal(app.document.querySelector("#userDisplayName").textContent, "Scout Two");
+  app.document.querySelector("#logout").click();
+  await settle();
+  assert.equal(new URL(app.window.location.href).searchParams.has("public"), false);
+  assert.equal(app.document.querySelector("#authGate").hidden, false);
+});
+
+test("offers an active public guest session from the home page", async () => {
+  const resumed = {
+    user: { id: "guest-1", displayName: "Scout" },
+    session: { id: "public-session", name: "Public Hunt", role: "publicGuest", accessMode: "public", canSuggest: true, canWrite: false }
+  };
+  const app = await mount({ respond: async (path) => {
+    if (path === "/api/me") return json({ error: "Unauthorized" }, 401);
+    if (path === "/api/public/session") return json(resumed);
+    if (path === "/api/public/state") return json({});
+    throw new Error(`Unexpected public resume request: GET ${path}`);
+  } });
+  await app.module.appReady;
+
+  const resume = app.document.querySelector("#resumePublicSession");
+  assert.ok(resume);
+  assert.equal(resume.hidden, false);
+  assert.equal(resume.textContent, 'Continue "Public Hunt"');
+  resume.click();
+  await settle();
+  assert.equal(app.document.querySelector("#appRoot").hidden, false);
+  assert.equal(app.document.querySelector("#sessionLabel").textContent, "Public Hunt");
+  assert.equal(new URL(app.window.location.href).searchParams.get("resume"), "public");
+
+  const refreshed = await mount({ url: app.window.location.href, respond: async (path, options = {}) => {
+    if (path === "/api/public/session" && options.method === "DELETE") return json({ left: true });
+    if (path === "/api/public/session") return json(resumed);
+    if (path === "/api/public/state") return json({});
+    throw new Error(`Unexpected refreshed public session request: GET ${path}`);
+  } });
+  await refreshed.module.appReady;
+  assert.equal(refreshed.document.querySelector("#appRoot").hidden, false);
+  assert.equal(refreshed.document.querySelector("#sessionLabel").textContent, "Public Hunt");
+  assert.equal(refreshed.document.querySelector("#logout").hidden, false);
+  assert.equal(refreshed.document.querySelector("#logout").textContent, "Leave session");
+  refreshed.document.querySelector("#logout").click();
+  await settle();
+  assert.equal(refreshed.document.querySelector("#authGate").hidden, false);
+  assert.equal(new URL(refreshed.window.location.href).searchParams.has("resume"), false);
+  assert.ok(refreshed.requests.some(({ path, options }) => path === "/api/public/session" && options.method === "DELETE"));
 });
 
 test("public guests can suggest boss timers and next spawn locations", async () => {
@@ -692,7 +738,8 @@ test("enforces reader, writer, and owner controls and runs owner member actions"
 
   const members = [
     { ...profile("owner"), role: "owner", canWrite: true },
-    { ...profile("member"), role: "reader", canWrite: false }
+    { ...profile("member"), role: "reader", canWrite: false },
+    { id: "guest-1", displayName: "Guest-0vxs", role: "reader", canWrite: false, publicGuest: true }
   ];
   const owner = await mountRole("owner", async (path, options) => {
     if (path === "/api/session/members" && !options.method) return json({ members });
@@ -705,7 +752,12 @@ test("enforces reader, writer, and owner controls and runs owner member actions"
   await settle();
   assert.equal(owner.document.querySelector("#ownerPanel").hidden, false);
   assert.equal(owner.document.querySelector("#memberPanel").hidden, true);
-  assert.equal(owner.document.querySelectorAll("#memberList article").length, 2);
+  assert.equal(owner.document.querySelectorAll("#memberList article").length, 3);
+  const guestRow = owner.document.querySelector('[data-user-id="guest-1"]');
+  assert.equal(guestRow.querySelector("img"), null);
+  assert.ok(guestRow.querySelector(".guest-avatar")?.textContent);
+  assert.equal(owner.document.querySelector("#generateInvite").textContent, "Invite Discord user");
+  assert.equal(owner.document.querySelector("#generatePublicAccess").textContent, "Invite guest (link + PIN)");
 
   owner.document.querySelector("#generateInvite").click();
   await settle();

@@ -55,6 +55,21 @@ test("location suggestion migration separates timer and pin suggestions", () => 
   assert.match(sql, /INSERT INTO session_suggestions_new SELECT \* FROM session_suggestions/i);
 });
 
+test("public guest permission migration adds writer access for anonymous invitees", () => {
+  const path = new URL("./migrations/0008_public_guest_permissions.sql", import.meta.url);
+  assert.equal(existsSync(path), true, "0008 public guest permission migration must exist");
+  const sql = readFileSync(path, "utf8");
+  assert.match(sql, /ALTER TABLE public_session_guests ADD COLUMN can_write INTEGER NOT NULL DEFAULT 0/i);
+  assert.match(sql, /CHECK\s*\(can_write IN \(0,\s*1\)\)/i);
+});
+
+test("public guest removal migration keeps revoked guest tokens blocked", () => {
+  const path = new URL("./migrations/0009_public_guest_removed_at.sql", import.meta.url);
+  assert.equal(existsSync(path), true, "0009 public guest removal migration must exist");
+  const sql = readFileSync(path, "utf8");
+  assert.match(sql, /ALTER TABLE public_session_guests ADD COLUMN removed_at INTEGER/i);
+});
+
 test("Wrangler schedules daily expiry cleanup and contains no secret values", () => {
   const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
   assert.match(config, /"crons"\s*:\s*\[\s*"0 0 \* \* \*"\s*\]/);

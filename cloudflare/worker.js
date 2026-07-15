@@ -117,12 +117,12 @@ async function publicGuestContext(request, env) {
   const token = parseCookie(request, PUBLIC_SESSION_COOKIE);
   if (!token) return null;
   return env.DB.prepare(`
-    SELECT g.id AS guest_id, g.display_name,
+    SELECT g.id AS guest_id, g.display_name, g.can_write,
       b.id AS session_id, b.name AS session_name, b.owner_user_id, b.last_write_at,
       b.access_mode, b.public_generation
     FROM public_session_guests g
     JOIN boss_sessions b ON b.id = g.session_id
-    WHERE g.token_hash = ?1 AND b.access_mode = 'public'
+    WHERE g.token_hash = ?1 AND g.removed_at IS NULL AND b.access_mode = 'public'
   `).bind(hashToken(token)).first();
 }
 
@@ -194,6 +194,10 @@ const currentWriter = `EXISTS (
   WHERE current_member.user_id = ?2 AND current_member.session_id = ?1
     AND (current_member.can_write = 1 OR current_session.owner_user_id = ?2)
 )`;
+const currentPublicWriter = `EXISTS (
+  SELECT 1 FROM public_session_guests current_guest
+  WHERE current_guest.session_id = ?1 AND current_guest.id = ?2 AND current_guest.can_write = 1
+)`;
 const currentSwitch = `EXISTS (
   SELECT 1 FROM session_members current_member
   JOIN boss_sessions source_session ON source_session.id = current_member.session_id
@@ -244,6 +248,34 @@ function stateAuditStatement(env, request, context, update, now) {
   );
 }
 
+function publicStateAuditStatement(env, request, context, update, now) {
+  const meta = operationMetadata(request, env);
+  const payload = JSON.stringify(update);
+  return env.DB.prepare(`
+    INSERT INTO session_audit_log
+      (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
+    SELECT ?1, NULL, ?2,
+      CASE
+        WHEN json_extract(?3, '$.kind') = 'overlay' THEN 'spawn_locations_updated'
+        WHEN json_extract(?3, '$.kind') = 'elite' AND previous.payload IS NOT NULL
+          AND json_extract(previous.payload, '$.lastLocationId') IS NOT json_extract(?3, '$.lastLocationId') THEN 'elite_location_updated'
+        WHEN json_extract(previous.payload, '$.respawnAt') IS NOT NULL
+          AND json_extract(?3, '$.respawnAt') IS NULL THEN 'timer_reset'
+        WHEN previous.payload IS NOT NULL
+          AND json_extract(previous.payload, '$.respawnMinutes') IS NOT json_extract(?3, '$.respawnMinutes') THEN 'respawn_estimate_updated'
+        ELSE 'timer_updated'
+      END,
+      ?4, previous.payload, ?3, ?5, ?6, ?7, ?8, ?9, ?10
+    FROM (
+      SELECT (SELECT payload FROM session_timers WHERE session_id = ?1 AND record_id = ?4) AS payload
+    ) AS previous
+    WHERE ${currentPublicWriter}
+  `).bind(
+    context.session_id, context.guest_id, payload, String(update.id), now,
+    meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId
+  );
+}
+
 function normalResetAuditStatement(env, request, context, now) {
   const meta = operationMetadata(request, env);
   return env.DB.prepare(`
@@ -262,9 +294,30 @@ function normalResetAuditStatement(env, request, context, now) {
   );
 }
 
+function publicNormalResetAuditStatement(env, request, context, now) {
+  const meta = operationMetadata(request, env);
+  return env.DB.prepare(`
+    INSERT INTO session_audit_log
+      (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
+    SELECT ?1, NULL, ?2, 'normal_timers_reset', NULL,
+      (SELECT json_group_array(json(payload)) FROM session_timers
+        WHERE session_id = ?1 AND json_extract(payload, '$.kind') = 'normal'),
+      (SELECT json_group_array(json(json_set(payload, '$.respawnAt', json('null')))) FROM session_timers
+        WHERE session_id = ?1 AND json_extract(payload, '$.kind') = 'normal'),
+      ?3, ?4, ?5, ?6, ?7, ?8
+    WHERE ${currentPublicWriter}
+  `).bind(
+    context.session_id, context.guest_id, now,
+    meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId
+  );
+}
+
 const guardedTouchStatement = (env, sessionId, userId, now) => env.DB
   .prepare(`UPDATE boss_sessions SET last_write_at = ?3 WHERE id = ?1 AND ${currentWriter}`)
   .bind(sessionId, userId, now);
+const publicGuardedTouchStatement = (env, sessionId, guestId, now) => env.DB
+  .prepare(`UPDATE boss_sessions SET last_write_at = ?3 WHERE id = ?1 AND ${currentPublicWriter}`)
+  .bind(sessionId, guestId, now);
 
 function sessionBody(context) {
   const owner = isOwner(context);
@@ -281,12 +334,13 @@ function sessionBody(context) {
 }
 
 function publicSessionBody(context) {
+  const writer = context.can_write === 1;
   return {
     id: context.session_id,
     name: context.session_name,
-    role: "publicGuest",
-    canWrite: false,
-    canSuggest: true,
+    role: writer ? "writer" : "publicGuest",
+    canWrite: writer,
+    canSuggest: !writer,
     isOwner: false,
     lastWriteAt: context.last_write_at,
     accessMode: "public"
@@ -444,6 +498,8 @@ async function createPublicAccess(request, env) {
       SET public_link_hash = ?1, public_pin_hash = ?2, public_generation = public_generation + 1, last_write_at = ?3
       WHERE id = ?4 AND owner_user_id = ?5 AND access_mode = 'public' RETURNING public_generation`)
       .bind(hashToken(raw), hashToken(pin), now, context.session_id, context.user_id),
+    env.DB.prepare("DELETE FROM public_session_guests WHERE session_id = ?1 AND removed_at IS NOT NULL")
+      .bind(context.session_id),
     auditStatement(env, request, context, context.session_id, "public_access_rotated", null, null, null, now)
   ]);
   if (changeCount(results[0]) === 0) throw new HttpError(403, "Forbidden");
@@ -465,6 +521,26 @@ async function joinPublicSession(request, env) {
     WHERE access_mode = 'public' AND (public_link_hash = ?1 OR public_pin_hash IN (?1, ?2))
   `).bind(hashes[0], hashes[1]).first();
   if (!target) throw new HttpError(404, "Public session not found");
+  const existingToken = parseCookie(request, PUBLIC_SESSION_COOKIE);
+  const existing = existingToken ? await env.DB.prepare(`
+    SELECT g.id AS guest_id, g.display_name, g.can_write, g.removed_at,
+      b.id AS session_id, b.name AS session_name, b.owner_user_id, b.last_write_at,
+      b.access_mode, b.public_generation
+    FROM public_session_guests g
+    JOIN boss_sessions b ON b.id = g.session_id
+    WHERE g.token_hash = ?1 AND b.access_mode = 'public'
+  `).bind(hashToken(existingToken)).first() : null;
+  if (existing?.session_id === target.id && existing.removed_at !== null) throw new HttpError(403, "Guest removed");
+  if (existing?.session_id === target.id) {
+    const now = Date.now();
+    const nextName = displayName ?? existing.display_name;
+    await env.DB.prepare("UPDATE public_session_guests SET display_name = ?1, last_seen_at = ?2 WHERE id = ?3 AND session_id = ?4")
+      .bind(nextName, now, existing.guest_id, existing.session_id).run();
+    return json({
+      user: { id: existing.guest_id, displayName: nextName || "Guest" },
+      session: publicSessionBody({ ...existing, display_name: nextName, last_write_at: target.last_write_at, session_name: target.name })
+    });
+  }
   const token = randomToken(32);
   const now = Date.now();
   const guestId = randomUUID();
@@ -487,6 +563,35 @@ async function updatePublicGuest(request, env) {
   await env.DB.prepare("UPDATE public_session_guests SET display_name = ?1, last_seen_at = ?2 WHERE id = ?3 AND session_id = ?4")
     .bind(displayName, now, context.guest_id, context.session_id).run();
   return json({ user: { id: context.guest_id, displayName } });
+}
+
+async function getPublicSession(request, env) {
+  const context = requirePublicGuest(await publicGuestContext(request, env));
+  return json({
+    user: { id: context.guest_id, displayName: context.display_name || "Guest" },
+    session: publicSessionBody(context)
+  });
+}
+
+async function leavePublicSession(request, env) {
+  const context = requirePublicGuest(await publicGuestContext(request, env));
+  requireOrigin(request);
+  const now = Date.now();
+  const meta = operationMetadata(request, env);
+  const results = await env.DB.batch([
+    env.DB.prepare(`
+      INSERT INTO session_audit_log
+        (session_id, actor_user_id, legacy_actor_id, action, record_id, created_at, ip_hash, country, colo, user_agent, ray_id)
+      SELECT ?1, NULL, ?2, 'member_left', ?2, ?3, ?4, ?5, ?6, ?7, ?8
+      WHERE EXISTS (SELECT 1 FROM public_session_guests WHERE session_id = ?1 AND id = ?2 AND removed_at IS NULL)
+    `).bind(context.session_id, context.guest_id, now, meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId),
+    env.DB.prepare("UPDATE boss_sessions SET last_write_at = ?1 WHERE id = ?2")
+      .bind(now, context.session_id),
+    env.DB.prepare("DELETE FROM public_session_guests WHERE session_id = ?1 AND id = ?2 AND removed_at IS NULL")
+      .bind(context.session_id, context.guest_id)
+  ]);
+  if (changeCount(results[0]) === 0) throw new HttpError(403, "Forbidden");
+  return json({ left: true }, 200, { "Set-Cookie": clearCookie(PUBLIC_SESSION_COOKIE) });
 }
 
 async function createInvite(request, env) {
@@ -637,12 +742,20 @@ async function joinSession(request, env) {
 async function listMembers(request, env) {
   const context = requireAuth(await authContext(request, env));
   requireMember(context);
-  const { results } = await env.DB.prepare(`
+  const members = await env.DB.prepare(`
     SELECT u.id AS user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias, m.can_write
     FROM session_members m JOIN discord_users u ON u.id = m.user_id
     WHERE m.session_id = ?1 ORDER BY m.joined_at
   `).bind(context.session_id).all();
-  return json({ members: results.map((row) => ({ ...publicUser(row), role: row.user_id === context.owner_user_id ? "owner" : row.can_write === 1 ? "writer" : "reader", canWrite: row.user_id === context.owner_user_id || row.can_write === 1 })) });
+  const guests = await env.DB.prepare(`
+    SELECT id, display_name, can_write
+    FROM public_session_guests
+    WHERE session_id = ?1 AND removed_at IS NULL ORDER BY created_at
+  `).bind(context.session_id).all();
+  return json({ members: [
+    ...members.results.map((row) => ({ ...publicUser(row), role: row.user_id === context.owner_user_id ? "owner" : row.can_write === 1 ? "writer" : "reader", canWrite: row.user_id === context.owner_user_id || row.can_write === 1 })),
+    ...guests.results.map((row) => ({ id: row.id, displayName: row.display_name || "Guest", role: row.can_write === 1 ? "writer" : "reader", canWrite: row.can_write === 1, publicGuest: true }))
+  ] });
 }
 
 async function updateMember(request, env, userId) {
@@ -665,19 +778,33 @@ async function updateMember(request, env, userId) {
       body.canWrite ? "member_write_granted" : "member_write_revoked", JSON.stringify({ canWrite: body.canWrite }), now,
       meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId),
     env.DB.prepare(`
+      INSERT INTO session_audit_log
+        (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
+      SELECT ?1, ?2, NULL, ?4, ?3, json_object('canWrite', g.can_write = 1), ?5, ?6, ?7, ?8, ?9, ?10, ?11
+      FROM public_session_guests g JOIN boss_sessions b ON b.id = g.session_id
+      WHERE g.session_id = ?1 AND g.id = ?3 AND b.owner_user_id = ?2
+    `).bind(context.session_id, context.user_id, userId,
+      body.canWrite ? "member_write_granted" : "member_write_revoked", JSON.stringify({ canWrite: body.canWrite }), now,
+      meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId),
+    env.DB.prepare(`
       UPDATE session_members SET can_write = ?1 WHERE session_id = ?2 AND user_id = ?3
         AND EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?2 AND owner_user_id = ?4 AND owner_user_id != ?3)
     `).bind(body.canWrite ? 1 : 0, context.session_id, userId, context.user_id),
     env.DB.prepare(`
+      UPDATE public_session_guests SET can_write = ?1 WHERE session_id = ?2 AND id = ?3
+        AND EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?2 AND owner_user_id = ?4)
+    `).bind(body.canWrite ? 1 : 0, context.session_id, userId, context.user_id),
+    env.DB.prepare(`
       UPDATE boss_sessions SET last_write_at = ?1 WHERE id = ?2 AND owner_user_id = ?3
-        AND EXISTS (SELECT 1 FROM session_members WHERE session_id = ?2 AND user_id = ?4)
+        AND (EXISTS (SELECT 1 FROM session_members WHERE session_id = ?2 AND user_id = ?4)
+          OR EXISTS (SELECT 1 FROM public_session_guests WHERE session_id = ?2 AND id = ?4))
     `).bind(now, context.session_id, context.user_id, userId),
     env.DB.prepare(`SELECT
       EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?1 AND owner_user_id = ?2) AS authorized
     `).bind(context.session_id, context.user_id)
   ]);
-  if (changeCount(results[0]) === 0) {
-    if (batchRow(results[3])?.authorized !== 1) throw new HttpError(403, "Forbidden");
+  if (changeCount(results[0]) + changeCount(results[1]) === 0) {
+    if (batchRow(results[5])?.authorized !== 1) throw new HttpError(403, "Forbidden");
     throw new HttpError(404, "Member not found");
   }
   return json({ userId, canWrite: body.canWrite, role: body.canWrite ? "writer" : "reader" });
@@ -700,20 +827,33 @@ async function removeMember(request, env, userId) {
     `).bind(context.session_id, context.user_id, userId, now,
       meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId),
     env.DB.prepare(`
+      INSERT INTO session_audit_log
+        (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
+      SELECT ?1, ?2, NULL, 'member_removed', ?3, json_object('canWrite', g.can_write = 1), NULL, ?4, ?5, ?6, ?7, ?8, ?9
+      FROM public_session_guests g JOIN boss_sessions b ON b.id = g.session_id
+      WHERE g.session_id = ?1 AND g.id = ?3 AND b.owner_user_id = ?2
+    `).bind(context.session_id, context.user_id, userId, now,
+      meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId),
+    env.DB.prepare(`
       UPDATE boss_sessions SET invite_hash = NULL, invite_expires_at = NULL,
         invite_generation = invite_generation + 1, last_write_at = ?1
       WHERE id = ?2 AND owner_user_id = ?3
-        AND EXISTS (SELECT 1 FROM session_members WHERE session_id = ?2 AND user_id = ?4)
+        AND (EXISTS (SELECT 1 FROM session_members WHERE session_id = ?2 AND user_id = ?4)
+          OR EXISTS (SELECT 1 FROM public_session_guests WHERE session_id = ?2 AND id = ?4))
     `).bind(now, context.session_id, context.user_id, userId),
     env.DB.prepare(`
       DELETE FROM session_members WHERE session_id = ?1 AND user_id = ?2
         AND EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?1 AND owner_user_id = ?3 AND owner_user_id != ?2)
     `).bind(context.session_id, userId, context.user_id),
+    env.DB.prepare(`
+      UPDATE public_session_guests SET removed_at = ?4, can_write = 0 WHERE session_id = ?1 AND id = ?2 AND removed_at IS NULL
+        AND EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?1 AND owner_user_id = ?3)
+    `).bind(context.session_id, userId, context.user_id, now),
     env.DB.prepare("SELECT EXISTS (SELECT 1 FROM boss_sessions WHERE id = ?1 AND owner_user_id = ?2) AS authorized")
       .bind(context.session_id, context.user_id)
   ]);
-  if (changeCount(results[0]) === 0) {
-    if (batchRow(results[3])?.authorized !== 1) throw new HttpError(403, "Forbidden");
+  if (changeCount(results[0]) + changeCount(results[1]) === 0) {
+    if (batchRow(results[5])?.authorized !== 1) throw new HttpError(403, "Forbidden");
     throw new HttpError(404, "Member not found");
   }
   return json({ removed: true });
@@ -789,17 +929,24 @@ async function getPublicState(request, env) {
 }
 
 async function patchState(request, env) {
-  const context = requireAuth(await authContext(request, env));
+  const context = await authContext(request, env) || requirePublicGuest(await publicGuestContext(request, env));
   requireOrigin(request);
-  requireMember(context);
-  if (!canWrite(context)) throw new HttpError(403, "Forbidden");
+  if (context.guest_id ? context.can_write !== 1 : (requireMember(context), !canWrite(context))) throw new HttpError(403, "Forbidden");
   let update;
   try { update = validateStateUpdate(await readJson(request)); } catch (error) {
     if (error instanceof HttpError) throw error;
     throw new HttpError(400, error instanceof Error ? error.message : "Invalid data");
   }
   const now = Date.now();
-  const results = await env.DB.batch([
+  const results = context.guest_id ? await env.DB.batch([
+    publicStateAuditStatement(env, request, context, update, now),
+    env.DB.prepare(`
+      INSERT INTO session_timers (session_id, record_id, payload, updated_at)
+      SELECT ?1, ?3, ?4, ?5 WHERE ${currentPublicWriter}
+      ON CONFLICT(session_id, record_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at
+    `).bind(context.session_id, context.guest_id, String(update.id), JSON.stringify(update), now),
+    publicGuardedTouchStatement(env, context.session_id, context.guest_id, now)
+  ]) : await env.DB.batch([
     stateAuditStatement(env, request, context, update, now),
     env.DB.prepare(`
       INSERT INTO session_timers (session_id, record_id, payload, updated_at)
@@ -813,12 +960,18 @@ async function patchState(request, env) {
 }
 
 async function resetNormal(request, env) {
-  const context = requireAuth(await authContext(request, env));
+  const context = await authContext(request, env) || requirePublicGuest(await publicGuestContext(request, env));
   requireOrigin(request);
-  requireMember(context);
-  if (!canWrite(context)) throw new HttpError(403, "Forbidden");
+  if (context.guest_id ? context.can_write !== 1 : (requireMember(context), !canWrite(context))) throw new HttpError(403, "Forbidden");
   const now = Date.now();
-  const results = await env.DB.batch([
+  const results = context.guest_id ? await env.DB.batch([
+    publicNormalResetAuditStatement(env, request, context, now),
+    env.DB.prepare(`
+      UPDATE session_timers SET payload = json_set(payload, '$.respawnAt', json('null')), updated_at = ?1
+      WHERE session_id = ?2 AND json_extract(payload, '$.kind') = 'normal' AND ${currentPublicWriter}
+    `).bind(now, context.session_id, context.guest_id),
+    publicGuardedTouchStatement(env, context.session_id, context.guest_id, now)
+  ]) : await env.DB.batch([
     normalResetAuditStatement(env, request, context, now),
     env.DB.prepare(`
       UPDATE session_timers SET payload = json_set(payload, '$.respawnAt', json('null')), updated_at = ?1
@@ -976,6 +1129,8 @@ async function route(request, env) {
   if (pathname === "/api/session" && request.method === "PATCH") return updateSession(request, env);
   if (pathname === "/api/session/join" && request.method === "POST") return joinSession(request, env);
   if (pathname === "/api/public/session/join" && request.method === "POST") return joinPublicSession(request, env);
+  if (pathname === "/api/public/session" && request.method === "GET") return getPublicSession(request, env);
+  if (pathname === "/api/public/session" && request.method === "DELETE") return leavePublicSession(request, env);
   if (pathname === "/api/public/guest" && request.method === "PATCH") return updatePublicGuest(request, env);
   if (pathname === "/api/public/state" && request.method === "GET") return getPublicState(request, env);
   if (pathname === "/api/public/suggestions" && request.method === "POST") return createPublicSuggestion(request, env);

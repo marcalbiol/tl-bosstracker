@@ -7,7 +7,7 @@ import worker from "./cloudflare/worker.js";
 import { SESSION_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
 
 const origin = "https://tracker.example";
-const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql", "0006_public_sessions.sql", "0007_location_suggestions.sql"];
+const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql", "0006_public_sessions.sql", "0007_location_suggestions.sql", "0008_public_guest_permissions.sql", "0009_public_guest_removed_at.sql"];
 
 async function harness(t) {
   const mf = new Miniflare({
@@ -213,7 +213,12 @@ test("public guests can read and suggest while owner resolves suggestions", asyn
   const cookie = /tl_public_boss_session=([^;]+)/.exec(response.headers.get("set-cookie"))?.[1];
   assert.ok(cookie);
   assert.match(response.headers.get("set-cookie"), /HttpOnly/i);
-  assert.equal((await response.json()).session.role, "publicGuest");
+  const joined = await response.json();
+  assert.equal(joined.session.role, "publicGuest");
+  response = await worker.fetch(publicRequest("/api/public/session/join", cookie, { method: "POST", body: { code, displayName: "Scout" } }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).user.id, joined.user.id);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM public_session_guests"), 1);
   response = await worker.fetch(publicRequest("/api/public/guest", cookie, { method: "PATCH", body: { displayName: "Scout Two" } }), env(db));
   assert.equal(response.status, 200);
   assert.equal((await response.json()).user.displayName, "Scout Two");
@@ -225,7 +230,7 @@ test("public guests can read and suggest while owner resolves suggestions", asyn
   response = await worker.fetch(publicRequest("/api/public/state", cookie), env(db));
   assert.deepEqual(await response.json(), { 1: { id: 1, kind: "normal", respawnAt: currentRespawn, respawnMinutes: 150 } });
   response = await worker.fetch(publicRequest("/api/state", cookie, { method: "PATCH", body: { id: 1, respawnAt: 1 } }), env(db));
-  assert.equal(response.status, 401);
+  assert.equal(response.status, 403);
 
   response = await worker.fetch(publicRequest("/api/public/suggestions", cookie, {
     method: "POST",
@@ -272,6 +277,22 @@ test("public guests can read and suggest while owner resolves suggestions", asyn
   response = await worker.fetch(apiRequest(`/api/session/suggestions/${dungeonSuggestion.id}/accept`, ownerToken, { method: "POST" }), env(db));
   assert.equal(response.status, 200);
   assert.equal(JSON.parse((await db.prepare("SELECT payload FROM session_timers WHERE record_id='101'").first()).payload).respawnAt, suggestedRespawn);
+
+  response = await worker.fetch(apiRequest(`/api/session/members/${joined.user.id}`, ownerToken, { method: "DELETE" }), env(db));
+  assert.equal(response.status, 200);
+  response = await worker.fetch(apiRequest("/api/session/members", ownerToken), env(db));
+  assert.equal((await response.json()).members.some(({ id }) => id === joined.user.id), false);
+  response = await worker.fetch(publicRequest("/api/public/state", cookie), env(db));
+  assert.equal(response.status, 401);
+  response = await worker.fetch(publicRequest("/api/public/session/join", cookie, { method: "POST", body: { code, displayName: "Scout" } }), env(db));
+  assert.equal(response.status, 403);
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM public_session_guests WHERE removed_at IS NOT NULL"), 1);
+
+  response = await worker.fetch(apiRequest("/api/session/public-access", ownerToken, { method: "POST" }), env(db));
+  const rotatedCode = new URL((await response.json()).url).searchParams.get("public");
+  response = await worker.fetch(publicRequest("/api/public/session/join", cookie, { method: "POST", body: { code: rotatedCode, displayName: "Scout" } }), env(db));
+  assert.equal(response.status, 200);
+  assert.notEqual((await response.json()).user.id, joined.user.id);
 });
 
 test("a stale writer cannot mutate or audit after demotion", async (t) => {
