@@ -70,6 +70,13 @@ test("public guest removal migration keeps revoked guest tokens blocked", () => 
   assert.match(sql, /ALTER TABLE public_session_guests ADD COLUMN removed_at INTEGER/i);
 });
 
+test("invite code migration lets owners recover the current join link", () => {
+  const path = new URL("./migrations/0010_invite_code.sql", import.meta.url);
+  assert.equal(existsSync(path), true, "0010 invite code migration must exist");
+  const sql = readFileSync(path, "utf8");
+  assert.match(sql, /ALTER TABLE boss_sessions ADD COLUMN invite_code TEXT/i);
+});
+
 test("Wrangler schedules daily expiry cleanup and contains no secret values", () => {
   const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
   assert.match(config, /"crons"\s*:\s*\[\s*"0 0 \* \* \*"\s*\]/);

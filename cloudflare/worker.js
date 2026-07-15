@@ -104,7 +104,7 @@ async function authContext(request, env) {
   return env.DB.prepare(`
     SELECT u.id AS user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias,
       b.id AS session_id, b.name AS session_name, b.owner_user_id, b.last_write_at,
-      b.invite_expires_at, b.invite_generation, b.access_mode, b.public_generation, m.can_write
+      b.invite_expires_at, b.invite_generation, b.invite_code, b.access_mode, b.public_generation, m.can_write
     FROM auth_sessions a
     JOIN discord_users u ON u.id = a.user_id
     LEFT JOIN session_members m ON m.user_id = u.id
@@ -319,8 +319,18 @@ const publicGuardedTouchStatement = (env, sessionId, guestId, now) => env.DB
   .prepare(`UPDATE boss_sessions SET last_write_at = ?3 WHERE id = ?1 AND ${currentPublicWriter}`)
   .bind(sessionId, guestId, now);
 
-function sessionBody(context) {
+function inviteUrl(env, code) {
+  if (!code) return null;
+  const url = new URL(env.APP_ORIGIN);
+  url.searchParams.set("join", code);
+  return url.toString();
+}
+
+function sessionBody(context, env) {
   const owner = isOwner(context);
+  const currentInvite = owner && context.invite_code && context.invite_expires_at > Date.now()
+    ? { inviteUrl: inviteUrl(env, context.invite_code) }
+    : {};
   return {
     id: context.session_id,
     name: context.session_name,
@@ -329,7 +339,7 @@ function sessionBody(context) {
     isOwner: owner,
     lastWriteAt: context.last_write_at,
     accessMode: context.access_mode || "private",
-    ...(owner ? { inviteExpiresAt: context.invite_expires_at, inviteGeneration: context.invite_generation } : {})
+    ...(owner ? { inviteExpiresAt: context.invite_expires_at, inviteGeneration: context.invite_generation, ...currentInvite } : {})
   };
 }
 
@@ -430,7 +440,7 @@ async function discordCallback(request, env) {
 
 async function me(request, env) {
   const context = requireAuth(await authContext(request, env));
-  return json({ user: publicUser(context), session: context.session_id ? sessionBody(context) : null });
+  return json({ user: publicUser(context), session: context.session_id ? sessionBody(context, env) : null });
 }
 
 async function updateMe(request, env) {
@@ -439,7 +449,7 @@ async function updateMe(request, env) {
   const alias = cleanAlias((await readJson(request)).inGameAlias);
   await env.DB.prepare("UPDATE discord_users SET in_game_alias = ?1, updated_at = ?2 WHERE id = ?3")
     .bind(alias, Date.now(), context.user_id).run();
-  return json({ user: publicUser({ ...context, in_game_alias: alias }), session: context.session_id ? sessionBody(context) : null });
+  return json({ user: publicUser({ ...context, in_game_alias: alias }), session: context.session_id ? sessionBody(context, env) : null });
 }
 
 async function logout(request, env) {
@@ -604,9 +614,9 @@ async function createInvite(request, env) {
   const inviteHash = hashToken(raw);
   const results = await env.DB.batch([
     env.DB.prepare(`UPDATE boss_sessions
-      SET invite_hash = ?1, invite_expires_at = ?2, invite_generation = invite_generation + 1, last_write_at = ?3
-      WHERE id = ?4 AND owner_user_id = ?5 RETURNING invite_generation`)
-      .bind(inviteHash, expiresAt, now, context.session_id, context.user_id),
+      SET invite_hash = ?1, invite_expires_at = ?2, invite_generation = invite_generation + 1, last_write_at = ?3, invite_code = ?4
+      WHERE id = ?5 AND owner_user_id = ?6 RETURNING invite_generation`)
+      .bind(inviteHash, expiresAt, now, raw, context.session_id, context.user_id),
     env.DB.prepare(`
       INSERT INTO session_audit_log
         (session_id, actor_user_id, legacy_actor_id, action, record_id, before_payload, after_payload, created_at, ip_hash, country, colo, user_agent, ray_id)
@@ -632,7 +642,7 @@ async function joinSession(request, env) {
   const target = await env.DB.prepare(`SELECT id, name FROM boss_sessions
     WHERE invite_hash = ?1 AND invite_expires_at > ?2`).bind(inviteHash, now).first();
   if (!target) throw new HttpError(404, "Invite not found");
-  if (context.session_id === target.id) return json(sessionBody(context));
+  if (context.session_id === target.id) return json(sessionBody(context, env));
   const meta = operationMetadata(request, env);
   if (context.session_id && isOwner(context)) {
     const sourceId = context.session_id;
@@ -835,7 +845,7 @@ async function removeMember(request, env, userId) {
     `).bind(context.session_id, context.user_id, userId, now,
       meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId),
     env.DB.prepare(`
-      UPDATE boss_sessions SET invite_hash = NULL, invite_expires_at = NULL,
+      UPDATE boss_sessions SET invite_hash = NULL, invite_expires_at = NULL, invite_code = NULL,
         invite_generation = invite_generation + 1, last_write_at = ?1
       WHERE id = ?2 AND owner_user_id = ?3
         AND (EXISTS (SELECT 1 FROM session_members WHERE session_id = ?2 AND user_id = ?4)
@@ -1170,7 +1180,7 @@ export default {
     await env.DB.batch([
       env.DB.prepare("DELETE FROM boss_sessions WHERE last_write_at < ?1").bind(controller.scheduledTime - FIVE_DAYS_MS),
       env.DB.prepare("DELETE FROM auth_sessions WHERE expires_at <= ?1").bind(controller.scheduledTime),
-      env.DB.prepare("UPDATE boss_sessions SET invite_hash=NULL, invite_expires_at=NULL WHERE invite_expires_at <= ?1").bind(controller.scheduledTime)
+      env.DB.prepare("UPDATE boss_sessions SET invite_hash=NULL, invite_expires_at=NULL, invite_code=NULL WHERE invite_expires_at <= ?1").bind(controller.scheduledTime)
     ]);
   }
 };

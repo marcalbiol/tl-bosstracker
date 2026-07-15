@@ -192,7 +192,12 @@ function clearSharedState({ keepInvite = false } = {}) {
 
 function showStoredInvite() {
   const key = inviteStorageKey();
-  const savedInvite = key ? readStorage(key) : {};
+  const serverInvite = activeSession?.inviteUrl ? {
+    url: activeSession.inviteUrl,
+    expiresAt: activeSession.inviteExpiresAt,
+    generation: activeSession.inviteGeneration
+  } : null;
+  const savedInvite = serverInvite || (key ? readStorage(key) : {});
   const valid = capabilities.isOwner && savedInvite.expiresAt > Date.now()
     && savedInvite.expiresAt === activeSession?.inviteExpiresAt
     && savedInvite.generation === activeSession?.inviteGeneration
@@ -204,6 +209,7 @@ function showStoredInvite() {
     elements.copyInvite.hidden = true;
     return;
   }
+  if (key && serverInvite) localStorage.setItem(key, JSON.stringify(savedInvite));
   elements.inviteLink.value = savedInvite.url;
   elements.inviteLink.textContent = savedInvite.url;
   elements.copyInvite.hidden = false;
@@ -413,6 +419,7 @@ async function handleApiFailure(error, target = "toast") {
   if (error?.status === 403) {
     clearSharedState();
     notify("Your session access changed. Choose a session to continue.");
+    if (sessionMode === "publicGuest") return resumePublicSession();
     return refreshMe();
   }
   const message = error?.status === 409 ? error.message : "Something went wrong. Please try again.";

@@ -7,7 +7,7 @@ import worker from "./cloudflare/worker.js";
 import { SESSION_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
 
 const origin = "https://tracker.example";
-const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql", "0006_public_sessions.sql", "0007_location_suggestions.sql", "0008_public_guest_permissions.sql", "0009_public_guest_removed_at.sql"];
+const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql", "0006_public_sessions.sql", "0007_location_suggestions.sql", "0008_public_guest_permissions.sql", "0009_public_guest_removed_at.sql", "0010_invite_code.sql"];
 
 async function harness(t) {
   const mf = new Miniflare({
@@ -231,6 +231,14 @@ test("public guests can read and suggest while owner resolves suggestions", asyn
   assert.deepEqual(await response.json(), { 1: { id: 1, kind: "normal", respawnAt: currentRespawn, respawnMinutes: 150 } });
   response = await worker.fetch(publicRequest("/api/state", cookie, { method: "PATCH", body: { id: 1, respawnAt: 1 } }), env(db));
   assert.equal(response.status, 403);
+  response = await worker.fetch(apiRequest(`/api/session/members/${joined.user.id}`, ownerToken, { method: "PATCH", body: { canWrite: true } }), env(db));
+  assert.equal(response.status, 200);
+  response = await worker.fetch(publicRequest("/api/state", cookie, {
+    method: "PATCH",
+    body: { id: "next:1", kind: "next-spawn", bossId: 1, respawnAt: currentRespawn, points: [{ x: 10, y: 20 }] }
+  }), env(db));
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse((await db.prepare("SELECT payload FROM session_timers WHERE record_id='next:1'").first()).payload).points.length, 1);
 
   response = await worker.fetch(publicRequest("/api/public/suggestions", cookie, {
     method: "POST",

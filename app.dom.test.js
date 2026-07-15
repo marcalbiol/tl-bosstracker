@@ -797,6 +797,29 @@ test("restores a still-current owner invite after reloading", async () => {
   assert.equal(reloaded.document.querySelector("#copyInvite").hidden, false);
 });
 
+test("restores a still-current owner invite from the session", async () => {
+  const expiresAt = Date.now() + 60_000;
+  const ownerState = {
+    user: profile("owner"),
+    session: {
+      id: "shared",
+      name: "Shared",
+      role: "owner",
+      inviteExpiresAt: expiresAt,
+      inviteGeneration: 4,
+      inviteUrl: "https://example.test/?join=session-code"
+    }
+  };
+  const app = await mount({ respond: async (path) => path === "/api/me" ? json(ownerState) : path === "/api/state" ? json({}) : json({ members: [] }) });
+  await app.module.appReady;
+
+  app.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(app.document.querySelector("#inviteLink").value, "https://example.test/?join=session-code");
+  assert.equal(app.document.querySelector("#copyInvite").hidden, false);
+  assert.match(app.storage.getItem("tl-boss-tracker-invite-v1:owner:shared"), /session-code/);
+});
+
 test("keeps a still-current owner invite after logout and login", async () => {
   const storage = memoryStorage();
   const expiresAt = Date.now() + 60_000;
@@ -892,6 +915,28 @@ test("namespaces confirmed caches and clears them on logout and kick-style acces
   await settle();
   assert.equal(storage.getItem(cacheA), null);
   assert.equal(lost.document.querySelector("#sessionSetup").hidden, false);
+});
+
+test("public guests recheck public access instead of Discord after a forbidden write", async () => {
+  const resumed = {
+    user: { id: "guest-1", displayName: "Scout" },
+    session: { id: "public-session", name: "Public Hunt", role: "writer", accessMode: "public", canWrite: true, canSuggest: false }
+  };
+  const app = await mount({ url: "http://localhost:8787/?resume=public", respond: async (path, options = {}) => {
+    if (path === "/api/public/session") return json(resumed);
+    if (path === "/api/public/state") return json({});
+    if (path === "/api/state" && options.method === "PATCH") return json({ error: "Forbidden" }, 403);
+    throw new Error(`Unexpected public forbidden request: ${options.method || "GET"} ${path}`);
+  } });
+  await app.module.appReady;
+
+  app.document.querySelector('[data-tracker="normal"]').click();
+  app.document.querySelector("#killBoss").click();
+  await settle();
+
+  assert.equal(app.document.querySelector("#authGate").hidden, true);
+  assert.equal(app.document.querySelector("#appRoot").hidden, false);
+  assert.equal(app.requests.some(({ path }) => path === "/api/me"), false);
 });
 
 test("migrates and applies all alert scopes through the live select", async () => {

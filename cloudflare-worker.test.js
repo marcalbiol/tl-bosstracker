@@ -58,7 +58,8 @@ const user = ({ id = "100", sessionId = null, ownerId = null, canWrite = 0 } = {
   can_write: canWrite,
   last_write_at: sessionId ? 1234 : null,
   invite_expires_at: sessionId ? Date.now() + 60_000 : null,
-  invite_generation: sessionId ? 1 : null
+  invite_generation: sessionId ? 1 : null,
+  invite_code: sessionId ? "saved-code" : null
 });
 
 const publicGuest = ({ id = "guest-1", sessionId = "s1", canWrite = 0 } = {}) => ({
@@ -322,7 +323,7 @@ test("users can update their own in-game alias", async () => {
   assert.equal((await worker.fetch(request("/api/me", { method: "PATCH", body: { inGameAlias: "Nope" }, origin: false }), envFor(DB))).status, 403);
 });
 
-test("users create one session and join another only through a hashed invite", async () => {
+test("users create one session and join another through a hashed invite", async () => {
   const createDb = fakeDb({ auth: user() });
   const created = await worker.fetch(request("/api/sessions", { method: "POST" }), envFor(createDb));
   assert.equal(created.status, 201);
@@ -342,12 +343,13 @@ test("users create one session and join another only through a hashed invite", a
   assert.ok(Buffer.from(code, "base64url").length >= 16);
   const inviteUpdate = lastBatch(ownerDb).find(({ sql }) => sql.includes("invite_hash"));
   assert.ok(inviteUpdate.args.includes(hashToken(code)));
-  assert.equal(inviteUpdate.args.includes(code), false);
+  assert.ok(inviteUpdate.args.includes(code));
 
   const joinDb = fakeDb({ auth: user({ id: "200" }), first: { "SELECT id, name FROM boss_sessions": { id: "s1", name: "Indomitable" } } });
   const joined = await worker.fetch(request("/api/session/join", { method: "POST", body: { code } }), envFor(joinDb));
   assert.equal(joined.status, 200);
   assert.equal((await joined.json()).role, "reader");
+  assert.ok(joinDb.history.some(({ sql, args }) => sql.includes("WHERE invite_hash = ?1") && args[0] === hashToken(code)));
   assert.ok(lastBatch(joinDb).some(({ sql }) => sql.includes("INSERT INTO session_members") && sql.includes("invite_hash")));
   assert.equal((await worker.fetch(request("/api/session/join", { method: "POST", body: { code: "missing" } }), envFor(fakeDb({ auth: user({ id: "200" }), batchChanges: 0 })))).status, 404);
 });
