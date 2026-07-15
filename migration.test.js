@@ -77,6 +77,14 @@ test("invite code migration lets owners recover the current join link", () => {
   assert.match(sql, /ALTER TABLE boss_sessions ADD COLUMN invite_code TEXT/i);
 });
 
+test("public access migration lets owners recover the guest link and PIN", () => {
+  const path = new URL("./migrations/0011_public_access_codes.sql", import.meta.url);
+  assert.equal(existsSync(path), true, "0011 public access code migration must exist");
+  const sql = readFileSync(path, "utf8");
+  assert.match(sql, /ALTER TABLE boss_sessions ADD COLUMN public_link_code TEXT/i);
+  assert.match(sql, /ALTER TABLE boss_sessions ADD COLUMN public_pin TEXT/i);
+});
+
 test("Wrangler schedules daily expiry cleanup and contains no secret values", () => {
   const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
   assert.match(config, /"crons"\s*:\s*\[\s*"0 0 \* \* \*"\s*\]/);

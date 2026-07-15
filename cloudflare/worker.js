@@ -104,7 +104,8 @@ async function authContext(request, env) {
   return env.DB.prepare(`
     SELECT u.id AS user_id, u.username, u.global_name, u.avatar_hash, u.in_game_alias,
       b.id AS session_id, b.name AS session_name, b.owner_user_id, b.last_write_at,
-      b.invite_expires_at, b.invite_generation, b.invite_code, b.access_mode, b.public_generation, m.can_write
+      b.invite_expires_at, b.invite_generation, b.invite_code, b.access_mode,
+      b.public_generation, b.public_link_code, b.public_pin, m.can_write
     FROM auth_sessions a
     JOIN discord_users u ON u.id = a.user_id
     LEFT JOIN session_members m ON m.user_id = u.id
@@ -326,6 +327,13 @@ function inviteUrl(env, code) {
   return url.toString();
 }
 
+function publicAccessUrl(env, code) {
+  if (!code) return null;
+  const url = new URL(env.APP_ORIGIN);
+  url.searchParams.set("public", code);
+  return url.toString();
+}
+
 function sessionBody(context, env) {
   const owner = isOwner(context);
   const currentInvite = owner && context.invite_code && context.invite_expires_at > Date.now()
@@ -339,7 +347,16 @@ function sessionBody(context, env) {
     isOwner: owner,
     lastWriteAt: context.last_write_at,
     accessMode: context.access_mode || "private",
-    ...(owner ? { inviteExpiresAt: context.invite_expires_at, inviteGeneration: context.invite_generation, ...currentInvite } : {})
+    ...(owner ? {
+      inviteExpiresAt: context.invite_expires_at,
+      inviteGeneration: context.invite_generation,
+      publicGeneration: context.public_generation,
+      ...(context.public_link_code && context.public_pin ? {
+        publicAccessUrl: publicAccessUrl(env, context.public_link_code),
+        publicAccessPin: context.public_pin
+      } : {}),
+      ...currentInvite
+    } : {})
   };
 }
 
@@ -505,9 +522,10 @@ async function createPublicAccess(request, env) {
   const now = Date.now();
   const results = await env.DB.batch([
     env.DB.prepare(`UPDATE boss_sessions
-      SET public_link_hash = ?1, public_pin_hash = ?2, public_generation = public_generation + 1, last_write_at = ?3
-      WHERE id = ?4 AND owner_user_id = ?5 AND access_mode = 'public' RETURNING public_generation`)
-      .bind(hashToken(raw), hashToken(pin), now, context.session_id, context.user_id),
+      SET public_link_hash = ?1, public_pin_hash = ?2, public_generation = public_generation + 1,
+        last_write_at = ?3, public_link_code = ?4, public_pin = ?5
+      WHERE id = ?6 AND owner_user_id = ?7 AND access_mode = 'public' RETURNING public_generation`)
+      .bind(hashToken(raw), hashToken(pin), now, raw, pin, context.session_id, context.user_id),
     env.DB.prepare("DELETE FROM public_session_guests WHERE session_id = ?1 AND removed_at IS NOT NULL")
       .bind(context.session_id),
     auditStatement(env, request, context, context.session_id, "public_access_rotated", null, null, null, now)
@@ -938,8 +956,10 @@ async function getPublicState(request, env) {
   return json(Object.fromEntries(records.map((record) => [record.id, record])));
 }
 
-async function patchState(request, env) {
-  const context = await authContext(request, env) || requirePublicGuest(await publicGuestContext(request, env));
+async function patchState(request, env, publicOnly = false) {
+  const context = publicOnly
+    ? requirePublicGuest(await publicGuestContext(request, env))
+    : await authContext(request, env) || requirePublicGuest(await publicGuestContext(request, env));
   requireOrigin(request);
   if (context.guest_id ? context.can_write !== 1 : (requireMember(context), !canWrite(context))) throw new HttpError(403, "Forbidden");
   let update;
@@ -969,8 +989,10 @@ async function patchState(request, env) {
   return json(update);
 }
 
-async function resetNormal(request, env) {
-  const context = await authContext(request, env) || requirePublicGuest(await publicGuestContext(request, env));
+async function resetNormal(request, env, publicOnly = false) {
+  const context = publicOnly
+    ? requirePublicGuest(await publicGuestContext(request, env))
+    : await authContext(request, env) || requirePublicGuest(await publicGuestContext(request, env));
   requireOrigin(request);
   if (context.guest_id ? context.can_write !== 1 : (requireMember(context), !canWrite(context))) throw new HttpError(403, "Forbidden");
   const now = Date.now();
@@ -1143,6 +1165,8 @@ async function route(request, env) {
   if (pathname === "/api/public/session" && request.method === "DELETE") return leavePublicSession(request, env);
   if (pathname === "/api/public/guest" && request.method === "PATCH") return updatePublicGuest(request, env);
   if (pathname === "/api/public/state" && request.method === "GET") return getPublicState(request, env);
+  if (pathname === "/api/public/state" && request.method === "PATCH") return patchState(request, env, true);
+  if (pathname === "/api/public/state/reset-normal" && request.method === "POST") return resetNormal(request, env, true);
   if (pathname === "/api/public/suggestions" && request.method === "POST") return createPublicSuggestion(request, env);
   if (pathname === "/api/session/suggestions" && request.method === "GET") return listSuggestions(request, env);
   const suggestion = pathname.match(/^\/api\/session\/suggestions\/([^/]+)\/(accept|reject)$/);

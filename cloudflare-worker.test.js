@@ -46,7 +46,7 @@ function fakeDb({ auth = null, first = {}, all = {}, batchError = null, batchCha
   return DB;
 }
 
-const user = ({ id = "100", sessionId = null, ownerId = null, canWrite = 0 } = {}) => ({
+const user = ({ id = "100", sessionId = null, ownerId = null, canWrite = 0, accessMode = "private" } = {}) => ({
   user_id: id,
   username: id === "100" ? "marc" : `user-${id}`,
   global_name: id === "100" ? "Marc" : null,
@@ -59,7 +59,11 @@ const user = ({ id = "100", sessionId = null, ownerId = null, canWrite = 0 } = {
   last_write_at: sessionId ? 1234 : null,
   invite_expires_at: sessionId ? Date.now() + 60_000 : null,
   invite_generation: sessionId ? 1 : null,
-  invite_code: sessionId ? "saved-code" : null
+  invite_code: sessionId ? "saved-code" : null,
+  access_mode: accessMode,
+  public_generation: sessionId ? 2 : null,
+  public_link_code: accessMode === "public" ? "guest-code" : null,
+  public_pin: accessMode === "public" ? "ABC123" : null
 });
 
 const publicGuest = ({ id = "guest-1", sessionId = "s1", canWrite = 0 } = {}) => ({
@@ -418,7 +422,7 @@ test("owner membership controls revoke permissions and invalidate invites atomic
 
 test("owners manage public guests and writer guests can update shared state", async () => {
   const ownerDb = fakeDb({
-    auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }),
+    auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1, accessMode: "public" }),
     all: {
       "FROM session_members": [{ user_id: "100", username: "marc", global_name: "Marc", avatar_hash: "avatar", can_write: 1 }],
       "FROM public_session_guests": [{ id: "guest-1", display_name: "Guest One", can_write: 0, created_at: 10, last_seen_at: 20 }]
@@ -434,6 +438,13 @@ test("owners manage public guests and writer guests can update shared state", as
   ownerDb.history.length = 0;
   assert.equal((await worker.fetch(request("/api/session/members/guest-1", { method: "PATCH", body: { canWrite: true } }), envFor(ownerDb))).status, 200);
   assert.ok(lastBatch(ownerDb).some(({ sql }) => sql.includes("UPDATE public_session_guests SET can_write")));
+
+  const publicAccess = await worker.fetch(request("/api/session/public-access", { method: "POST" }), envFor(ownerDb));
+  const publicAccessBody = await publicAccess.json();
+  const publicCode = new URL(publicAccessBody.url).searchParams.get("public");
+  const publicAccessUpdate = lastBatch(ownerDb).find(({ sql }) => sql.includes("public_link_hash"));
+  assert.ok(publicAccessUpdate.args.includes(publicCode));
+  assert.ok(publicAccessUpdate.args.includes(publicAccessBody.pin));
 
   ownerDb.history.length = 0;
   assert.equal((await worker.fetch(request("/api/session/members/guest-1", { method: "DELETE" }), envFor(ownerDb))).status, 200);
@@ -451,6 +462,18 @@ test("owners manage public guests and writer guests can update shared state", as
   assert.ok(statements.some(({ sql }) => sql.includes("INSERT INTO session_timers")));
   assert.ok(statements.some(({ sql }) => sql.includes("public_session_guests") && sql.includes("can_write = 1")));
 
+  const dualSessionDb = fakeDb({
+    auth: user({ id: "200", sessionId: "other", ownerId: "100", canWrite: 0 }),
+    first: { "FROM public_session_guests g": publicGuest({ canWrite: 1 }) }
+  });
+  const dualSessionWrite = await worker.fetch(request("/api/public/state", {
+    method: "PATCH",
+    cookie: null,
+    headers: { Cookie: `${SESSION_COOKIE}=raw-session; tl_public_boss_session=public-raw` },
+    body: { id: 1, kind: "normal", respawnAt: 10, respawnMinutes: 150 }
+  }), envFor(dualSessionDb));
+  assert.equal(dualSessionWrite.status, 200);
+
   const readerDb = fakeDb({ first: { "FROM public_session_guests g": publicGuest({ canWrite: 0 }) } });
   assert.equal((await worker.fetch(request("/api/state", {
     method: "PATCH",
@@ -458,6 +481,14 @@ test("owners manage public guests and writer guests can update shared state", as
     headers: { Cookie: "tl_public_boss_session=public-raw" },
     body: { id: 1, kind: "normal", respawnAt: 10, respawnMinutes: 150 }
   }), envFor(readerDb))).status, 403);
+});
+
+test("owners recover current public guest access", async () => {
+  const DB = fakeDb({ auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1, accessMode: "public" }) });
+  const response = await worker.fetch(request("/api/me"), envFor(DB));
+  const body = await response.json();
+  assert.equal(body.session.publicAccessUrl, "https://tracker.example/?public=guest-code");
+  assert.equal(body.session.publicAccessPin, "ABC123");
 });
 
 test("an active public guest can resume its session without the invite link", async () => {

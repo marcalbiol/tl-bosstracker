@@ -820,6 +820,28 @@ test("restores a still-current owner invite from the session", async () => {
   assert.match(app.storage.getItem("tl-boss-tracker-invite-v1:owner:shared"), /session-code/);
 });
 
+test("restores public guest access from the owner session", async () => {
+  const ownerState = {
+    user: profile("owner"),
+    session: {
+      id: "shared",
+      name: "Shared",
+      role: "owner",
+      accessMode: "public",
+      publicAccessUrl: "https://example.test/?public=guest-code",
+      publicAccessPin: "ABC123"
+    }
+  };
+  const app = await mount({ respond: async (path) => path === "/api/me" ? json(ownerState) : path === "/api/state" ? json({}) : json({ members: [] }) });
+  await app.module.appReady;
+
+  app.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(app.document.querySelector("#publicAccessLink").value, "https://example.test/?public=guest-code");
+  assert.equal(app.document.querySelector("#publicAccessPin").value, "ABC123");
+  assert.equal(app.document.querySelector("#copyPublicAccess").hidden, false);
+});
+
 test("keeps a still-current owner invite after logout and login", async () => {
   const storage = memoryStorage();
   const expiresAt = Date.now() + 60_000;
@@ -917,7 +939,7 @@ test("namespaces confirmed caches and clears them on logout and kick-style acces
   assert.equal(lost.document.querySelector("#sessionSetup").hidden, false);
 });
 
-test("public guests recheck public access instead of Discord after a forbidden write", async () => {
+test("public writers use the public state endpoint", async () => {
   const resumed = {
     user: { id: "guest-1", displayName: "Scout" },
     session: { id: "public-session", name: "Public Hunt", role: "writer", accessMode: "public", canWrite: true, canSuggest: false }
@@ -925,7 +947,7 @@ test("public guests recheck public access instead of Discord after a forbidden w
   const app = await mount({ url: "http://localhost:8787/?resume=public", respond: async (path, options = {}) => {
     if (path === "/api/public/session") return json(resumed);
     if (path === "/api/public/state") return json({});
-    if (path === "/api/state" && options.method === "PATCH") return json({ error: "Forbidden" }, 403);
+    if (path === "/api/public/state" && options.method === "PATCH") return json(JSON.parse(options.body));
     throw new Error(`Unexpected public forbidden request: ${options.method || "GET"} ${path}`);
   } });
   await app.module.appReady;
@@ -934,9 +956,7 @@ test("public guests recheck public access instead of Discord after a forbidden w
   app.document.querySelector("#killBoss").click();
   await settle();
 
-  assert.equal(app.document.querySelector("#authGate").hidden, true);
-  assert.equal(app.document.querySelector("#appRoot").hidden, false);
-  assert.equal(app.requests.some(({ path }) => path === "/api/me"), false);
+  assert.equal(app.requests.some(({ path, options }) => path === "/api/public/state" && options.method === "PATCH"), true);
 });
 
 test("migrates and applies all alert scopes through the live select", async () => {

@@ -215,6 +215,14 @@ function showStoredInvite() {
   elements.copyInvite.hidden = false;
 }
 
+function showPublicAccess(url = "", pin = "") {
+  elements.publicAccessLink.value = url;
+  elements.publicAccessLink.textContent = url;
+  elements.publicAccessPin.value = pin;
+  elements.publicAccessPin.textContent = pin ? `PIN ${pin}` : "";
+  elements.copyPublicAccess.hidden = !url;
+}
+
 function recordLabel(record) {
   return record.kind === "elite" ? `${REGIONS[record.region].label} Elite` : record.name;
 }
@@ -536,7 +544,7 @@ async function persist(record) {
   render();
   let reload = false;
   try {
-    const confirmed = await api("/api/state", { method: "PATCH", body: payload });
+    const confirmed = await api(sessionMode === "publicGuest" ? "/api/public/state" : "/api/state", { method: "PATCH", body: payload });
     if (!sharedStateRequests.isCurrent(request) || cacheKey !== activeCacheKey) return false;
     confirmedState[confirmed.id] = confirmed;
     applyRecord(record, confirmed);
@@ -1144,8 +1152,7 @@ elements.switchSession.addEventListener("click", () => {
   elements.publicAccessControls.hidden = activeSession.accessMode !== "public";
   elements.publicSessionNameForm.hidden = activeSession.accessMode !== "public";
   elements.publicSessionName.value = activeSession.name || "";
-  elements.publicAccessLink.textContent = "";
-  elements.publicAccessPin.textContent = "";
+  showPublicAccess(activeSession.publicAccessUrl, activeSession.publicAccessPin);
   showStoredInvite();
   elements.sessionPanel.showModal();
   loadMembers();
@@ -1431,12 +1438,11 @@ elements.normalMinutes.addEventListener("input", (event) => {
 });
 elements.generatePublicAccess.addEventListener("click", async () => {
   try {
-    const { url, pin } = await api("/api/session/public-access", { method: "POST" });
-    elements.publicAccessLink.value = url;
-    elements.publicAccessLink.textContent = url;
-    elements.publicAccessPin.value = pin;
-    elements.publicAccessPin.textContent = `PIN ${pin}`;
-    elements.copyPublicAccess.hidden = false;
+    const { url, pin, generation } = await api("/api/session/public-access", { method: "POST" });
+    activeSession.publicAccessUrl = url;
+    activeSession.publicAccessPin = pin;
+    activeSession.publicGeneration = generation;
+    showPublicAccess(url, pin);
   } catch (error) { await handleApiFailure(error); }
 });
 elements.copyPublicAccess.addEventListener("click", async () => {
@@ -1511,7 +1517,7 @@ $("#resetNormalTimers").addEventListener("click", async () => {
   render();
   let reload = false;
   try {
-    await api("/api/state/reset-normal", { method: "POST" });
+    await api(sessionMode === "publicGuest" ? "/api/public/state/reset-normal" : "/api/state/reset-normal", { method: "POST" });
     if (!sharedStateRequests.isCurrent(request)) return;
     reload = true;
   } catch (error) {

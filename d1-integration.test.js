@@ -7,7 +7,7 @@ import worker from "./cloudflare/worker.js";
 import { SESSION_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
 
 const origin = "https://tracker.example";
-const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql", "0006_public_sessions.sql", "0007_location_suggestions.sql", "0008_public_guest_permissions.sql", "0009_public_guest_removed_at.sql", "0010_invite_code.sql"];
+const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql", "0006_public_sessions.sql", "0007_location_suggestions.sql", "0008_public_guest_permissions.sql", "0009_public_guest_removed_at.sql", "0010_invite_code.sql", "0011_public_access_codes.sql"];
 
 async function harness(t) {
   const mf = new Miniflare({
@@ -207,6 +207,12 @@ test("public guests can read and suggest while owner resolves suggestions", asyn
   assert.equal(access.generation, 1);
   assert.match(access.pin, /^[A-Z0-9]{6}$/);
   const code = new URL(access.url).searchParams.get("public");
+  const storedAccess = await db.prepare("SELECT public_link_code, public_pin FROM boss_sessions").first();
+  assert.deepEqual(storedAccess, { public_link_code: code, public_pin: access.pin });
+  response = await worker.fetch(apiRequest("/api/me", ownerToken), env(db));
+  const ownerSession = (await response.json()).session;
+  assert.equal(ownerSession.publicAccessUrl, access.url);
+  assert.equal(ownerSession.publicAccessPin, access.pin);
 
   response = await worker.fetch(publicRequest("/api/public/session/join", null, { method: "POST", body: { code, displayName: "Scout" } }), env(db));
   assert.equal(response.status, 200);
@@ -239,6 +245,16 @@ test("public guests can read and suggest while owner resolves suggestions", asyn
   }), env(db));
   assert.equal(response.status, 200);
   assert.equal(JSON.parse((await db.prepare("SELECT payload FROM session_timers WHERE record_id='next:1'").first()).payload).points.length, 1);
+  response = await worker.fetch(new Request(`${origin}/api/public/state`, {
+    method: "PATCH",
+    headers: {
+      Cookie: `${SESSION_COOKIE}=${ownerToken}; tl_public_boss_session=${cookie}`,
+      Origin: origin,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ id: 1, kind: "normal", respawnAt: currentRespawn, respawnMinutes: 150 })
+  }), env(db));
+  assert.equal(response.status, 200);
 
   response = await worker.fetch(publicRequest("/api/public/suggestions", cookie, {
     method: "POST",
