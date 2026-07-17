@@ -240,11 +240,12 @@ test("manual dungeon times can be marked estimated in guest storage", async () =
 });
 
 test("uses editable six-hour dungeon timers in every region", async () => {
-  const storage = memoryStorage();
+  const storage = memoryStorage({
+    "tl-boss-tracker-session-mode": "guest",
+    "tl-boss-tracker-guest-v1": JSON.stringify({ 101: { id: 101, kind: "normal", respawnAt: null, respawnMinutes: 240 } })
+  });
   const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
   await app.module.appReady;
-  app.document.querySelector("#guestLogin").click();
-  await tick();
   app.document.querySelector('[data-tracker="dungeon"]').click();
 
   const rule = app.document.querySelector("#timerRule");
