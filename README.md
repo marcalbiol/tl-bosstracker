@@ -19,9 +19,9 @@ TL Boss Tracker is a shared respawn tracker for *Throne and Liberty*. It covers 
 
 | Category | Cycle | Scope |
 | --- | --- | --- |
-| Elite bosses | Confirmed 4 hours | One timer per territory, plus the last known boss location |
+| Elite bosses | 4 hours in Laslan and Stonegard; 6 in Talandre and Nix | One editable timer per territory, plus the last known boss location |
 | Normal bosses | Estimated 75 minutes to 3 hours | 30 open-world locations across Laslan, Stonegard, Talandre, and Nix |
-| Dungeon bosses | Confirmed 4 hours | 9 timers in a dedicated view |
+| Dungeon bosses | 6 hours by default | 9 editable timers in a dedicated view |
 
 Every timer begins as Unknown. A kill can be recorded immediately or with a manual kill time.
 
@@ -151,4 +151,4 @@ D1 stores Discord profiles and auth sessions in `discord_users` and `auth_sessio
 
 ## Disclaimer
 
-This community tool is not affiliated with NCSOFT or Amazon Games. Normal-boss intervals remain estimates; dungeon cycles stay on the confirmed four-hour timer; Laslan and Stonegard Elite territories default to the confirmed four-hour timer, while Talandre and Nix start at four hours but remain editable until the community confirms their cycle.
+This community tool is not affiliated with NCSOFT or Amazon Games. Normal-boss intervals remain estimates; dungeon timers default to six hours and remain editable; Laslan and Stonegard Elite territories use the confirmed four-hour timer, while Talandre and Nix start at six hours but remain editable until the community confirms their cycle.
