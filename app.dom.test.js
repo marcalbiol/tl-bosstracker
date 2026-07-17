@@ -190,6 +190,7 @@ test("elite territories use editable respawn minutes, with Laslan defaulting to 
   assert.ok(Math.abs(laslanSaved["elite:laslan"].respawnAt - (Date.now() + 240 * 60_000)) < 5_000);
 
   app.document.querySelector('.region-button[data-region="talandre"]').click();
+  assert.equal(app.document.querySelector("#eliteMinutes").value, "360");
   app.document.querySelector("#eliteMinutes").value = "315";
   app.document.querySelector("#eliteMinutes").dispatchEvent(new app.window.Event("input", { bubbles: true }));
   app.document.querySelector("#eliteMinutes").dispatchEvent(new app.window.Event("change", { bubbles: true }));
@@ -238,8 +239,9 @@ test("manual dungeon times can be marked estimated in guest storage", async () =
   assert.equal(saved[101].estimated, true);
 });
 
-test("shows the dungeon respawn rule only for Syleus", async () => {
-  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
+test("uses editable six-hour dungeon timers in every region", async () => {
+  const storage = memoryStorage();
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
   await app.module.appReady;
   app.document.querySelector("#guestLogin").click();
   await tick();
@@ -247,12 +249,20 @@ test("shows the dungeon respawn rule only for Syleus", async () => {
 
   const rule = app.document.querySelector("#timerRule");
   assert.equal(app.document.querySelector("#bossName").textContent, "Syleus");
+  assert.equal(app.document.querySelector("#normalMinutes").disabled, false);
+  assert.equal(app.document.querySelector("#normalMinutes").value, "360");
   assert.equal(rule.hidden, false);
-  assert.equal(rule.textContent, "Confirmed 4 hour respawn between bosses");
+  assert.equal(rule.textContent, "6 hour default · editable");
+  app.document.querySelector("#normalMinutes").value = "300";
+  app.document.querySelector("#normalMinutes").dispatchEvent(new app.window.Event("input", { bubbles: true }));
+  app.document.querySelector("#normalMinutes").dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  await tick();
+  assert.equal(JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"))[101].respawnMinutes, 300);
 
-  app.document.querySelector('#dungeonBoard [data-id="102"]').click();
-  assert.equal(app.document.querySelector("#bossName").textContent, "Shadow Crypt");
-  assert.equal(rule.hidden, true);
+  app.document.querySelector('#dungeonBoard [data-id="107"]').click();
+  assert.equal(app.document.querySelector("#bossName").textContent, "Temple of Truth");
+  assert.equal(app.document.querySelector("#normalMinutes").value, "360");
+  assert.equal(rule.textContent, "6 hour default · editable");
 });
 
 test("manual normal boss times can be marked estimated in guest storage", async () => {

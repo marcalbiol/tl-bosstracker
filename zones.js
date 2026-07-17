@@ -71,4 +71,4 @@ export const DUNGEONS = [
   ["talandre", "Temple of Truth"],
   ["talandre", "Bercant Estate"],
   ["talandre", "Crimson Estate"]
-].map(([region, name, locationImage], index) => ({ id: 101 + index, region, name, ...(locationImage ? { locationImage } : {}) }));
+].map(([region, name, locationImage], index) => ({ id: 101 + index, region, name, respawnMinutes: 360, ...(locationImage ? { locationImage } : {}) }));

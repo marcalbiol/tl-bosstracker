@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canEditNextSpawn, canRefresh, clampNormalMinutes, clampZoom, createRequestGate, filterAlertRecords, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getRoleCapabilities, getSharedCacheKey, getStatus, migrateAlertPreference, migrateLegacyElites, normalizeEliteRecord, normalizeNextSpawnRecord, normalizeNormalRecord, reloadAfterRelease, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
+import { DUNGEON_RESPAWN_MINUTES, ELITE_RESPAWN_MINUTES, MANUAL_REFRESH_COOLDOWN_MS, NORMAL_DEFAULT_MINUTES, SHARED_STATE_POLL_MS, canEditNextSpawn, canRefresh, clampNormalMinutes, clampZoom, createRequestGate, filterAlertRecords, formatDuration, getActiveRespawnCount, getAllNotifications, getImminentAlerts, getItemsForMode, getNextBosses, getNextBossesLabel, getRegion, getRespawnAt, getRoleCapabilities, getSharedCacheKey, getStatus, getEliteRespawnMinutes, migrateAlertPreference, migrateLegacyElites, normalizeEliteRecord, normalizeNextSpawnRecord, normalizeNormalRecord, reloadAfterRelease, resetNormalRecords, resetRecord, sortByRespawn } from "./logic.js";
 
 test("rejects responses superseded by a newer request or invalidation", () => {
   const gate = createRequestGate();
@@ -65,6 +65,11 @@ test("isolates shared cache keys by both Discord user and session", () => {
 
 test("uses a fixed four-hour Elite timer and a 75-minute normal default", () => {
   assert.equal(ELITE_RESPAWN_MINUTES, 240);
+  assert.equal(DUNGEON_RESPAWN_MINUTES, 360);
+  assert.equal(getEliteRespawnMinutes("laslan"), 240);
+  assert.equal(getEliteRespawnMinutes("stonegard"), 240);
+  assert.equal(getEliteRespawnMinutes("talandre"), 360);
+  assert.equal(getEliteRespawnMinutes("nix"), 360);
   assert.equal(NORMAL_DEFAULT_MINUTES, 75);
   assert.equal(getRespawnAt(1_000, ELITE_RESPAWN_MINUTES), 14_401_000);
 });
@@ -95,9 +100,10 @@ test("normalizes a territory Elite record with an editable respawn estimate", ()
   assert.deepEqual(normalizeEliteRecord("talandre", { respawnAt: 9_000, lastLocationId: 20, respawnMinutes: 315 }), {
     id: "elite:talandre", kind: "elite", region: "talandre", respawnAt: 9_000, lastLocationId: 20, respawnMinutes: 315
   });
+  assert.equal(normalizeEliteRecord("talandre").respawnMinutes, 360);
 });
 
-test("keeps dungeon respawns fixed at four hours", () => {
+test("normalizes caller-defined timer defaults", () => {
   assert.deepEqual(normalizeNormalRecord({ respawnAt: 9_000, respawnMinutes: 150 }, 240), {
     kind: "normal", respawnAt: 9_000, respawnMinutes: 240
   });

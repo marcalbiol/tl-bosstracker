@@ -1,11 +1,11 @@
-import { clampEliteMinutes, clampNormalMinutes } from "./logic.js";
-import { ZONES } from "./zones.js";
+import { clampEliteMinutes, clampNormalMinutes, getEliteRespawnMinutes } from "./logic.js";
+import { DUNGEONS, ZONES } from "./zones.js";
 
 const normalId = (id) => Number.isInteger(id) && ((id >= 1 && id <= 30) || (id >= 101 && id <= 109));
 const openWorldBossId = (id) => Number.isInteger(id) && id >= 1 && id <= 30;
-const dungeonId = (id) => Number.isInteger(id) && id >= 101 && id <= 109;
 const regions = new Set(["laslan", "stonegard", "talandre", "nix"]);
 const zoneRegions = new Map(ZONES.map(({ id, region }) => [id, region]));
+const dungeonDefaults = new Map(DUNGEONS.map(({ id, respawnMinutes }) => [id, respawnMinutes]));
 
 const validateRespawn = (respawnAt) => {
   if (respawnAt !== null && (!Number.isInteger(respawnAt) || respawnAt < 0 || respawnAt > 8_640_000_000_000_000)) throw new Error("Invalid respawnAt");
@@ -44,7 +44,7 @@ export function validateStateUpdate(value) {
       region,
       respawnAt: value.respawnAt,
       lastLocationId,
-      respawnMinutes: clampEliteMinutes(value.respawnMinutes),
+      respawnMinutes: clampEliteMinutes(value.respawnMinutes, getEliteRespawnMinutes(region)),
       ...(value.estimated === true ? { estimated: true } : {})
     };
   }
@@ -54,7 +54,7 @@ export function validateStateUpdate(value) {
     id: value.id,
     kind: "normal",
     respawnAt: value.respawnAt,
-    respawnMinutes: dungeonId(value.id) ? 240 : clampNormalMinutes(value.respawnMinutes),
+    respawnMinutes: dungeonDefaults.has(value.id) ? clampEliteMinutes(value.respawnMinutes ?? dungeonDefaults.get(value.id)) : clampNormalMinutes(value.respawnMinutes),
     ...(value.estimated === true ? { estimated: true } : {})
   };
 }

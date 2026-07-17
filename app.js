@@ -1,6 +1,5 @@
 import {
   DUNGEON_RESPAWN_MINUTES,
-  ELITE_RESPAWN_MINUTES,
   MANUAL_REFRESH_COOLDOWN_MS,
   NORMAL_DEFAULT_MINUTES,
   SHARED_STATE_POLL_MS,
@@ -12,6 +11,7 @@ import {
   filterAlertRecords,
   formatDuration,
   getAllNotifications,
+  getEliteRespawnMinutes,
   getImminentAlerts,
   getNextBosses,
   getNextBossesLabel,
@@ -47,7 +47,7 @@ let sessionMode = localStorage.getItem(guestModeKey) === "guest" ? "guest" : "sh
 const saved = sessionMode === "guest" ? readStorage(guestStorageKey) : {};
 const legacySaved = readStorage(legacyStorageKey);
 let spawnOverlayVisible = localStorage.getItem(overlayPreferenceKey) !== "off";
-const normalizedBossRecord = (boss, value) => normalizeNormalRecord(value, boss.contentType === "dungeon" ? DUNGEON_RESPAWN_MINUTES : null);
+const normalizedBossRecord = (boss, value) => normalizeNormalRecord(value, boss.contentType === "dungeon" ? clampEliteMinutes(value?.respawnMinutes ?? boss.respawnMinutes ?? DUNGEON_RESPAWN_MINUTES) : null);
 const confirmedEliteRegions = new Set(["laslan", "stonegard"]);
 const normalizeOverlayRecord = (region, value) => ({
   id: `overlay:${region}`,
@@ -217,17 +217,18 @@ function recordLocation(record) {
 }
 
 function eliteIsEstimated(elite) {
-  return elite.estimated === true || !confirmedEliteRegions.has(elite.region) || elite.respawnMinutes !== ELITE_RESPAWN_MINUTES;
+  return elite.estimated === true || !confirmedEliteRegions.has(elite.region) || elite.respawnMinutes !== getEliteRespawnMinutes(elite.region);
 }
 
 function eliteRuleCopy(elite) {
+  const defaultMinutes = getEliteRespawnMinutes(elite.region);
   if (confirmedEliteRegions.has(elite.region)) {
-    return elite.respawnMinutes === ELITE_RESPAWN_MINUTES
+    return elite.respawnMinutes === defaultMinutes
       ? { badge: "Confirmed", text: "4 hour respawn after defeat" }
       : { badge: "Override", text: `${elite.respawnMinutes} minute override for this territory` };
   }
-  return elite.respawnMinutes === ELITE_RESPAWN_MINUTES
-    ? { badge: "Default", text: "4 hour starting estimate until your group confirms a timer" }
+  return elite.respawnMinutes === defaultMinutes
+    ? { badge: "Default", text: `${defaultMinutes / 60} hour starting estimate until your group confirms a timer` }
     : { badge: "Estimate", text: `${elite.respawnMinutes} minute estimate set by your group` };
 }
 
@@ -720,7 +721,7 @@ function renderElite(now) {
 function renderDungeonBoard(now) {
   if (trackerMode !== "dungeon") return;
   const cards = visibleNormalBosses(now);
-  elements.dungeonBoard.innerHTML = `<header><div><p class="eyebrow">Confirmed 4 hour cycle</p><h2>Dungeons</h2></div><span>${cards.length} shown</span></header><div class="dungeon-grid">` + cards.map((boss) => {
+  elements.dungeonBoard.innerHTML = `<header><div><p class="eyebrow">6 hour default · editable</p><h2>Dungeons</h2></div><span>${cards.length} shown</span></header><div class="dungeon-grid">` + cards.map((boss) => {
     const status = getStatus(boss.respawnAt, now);
     const stateText = status.state === "unknown" ? "Unknown" : status.ready ? `Available for ${formatDuration(status.elapsed)}` : `${boss.estimated ? "~" : ""}${formatDuration(status.remaining)}`;
     const photo = boss.locationImage ? `<span class="dungeon-photo-wrap"><button type="button" class="dungeon-photo" data-photo-id="${boss.id}" aria-label="View ${boss.name} location photo">⌖</button><span class="dungeon-photo-preview" role="tooltip"><img src="${new URL(boss.locationImage, import.meta.url).href}" alt="${boss.name} location preview"></span></span>` : "";
@@ -743,10 +744,12 @@ function renderNormal(now) {
   elements.normalSelectionLabel.textContent = contentMode === "zone" ? "Selected boss" : "Selected dungeon";
   elements.countdown.textContent = statusTime(status);
   if (document.activeElement !== elements.normalMinutes) elements.normalMinutes.value = boss.respawnMinutes;
-  elements.normalMinutes.disabled = boss.contentType === "dungeon" || !canMutate();
-  elements.timerRule.hidden = boss.contentType === "dungeon" && boss.name !== "Syleus";
+  elements.normalMinutes.min = boss.contentType === "dungeon" ? "1" : "75";
+  elements.normalMinutes.max = boss.contentType === "dungeon" ? "1440" : "180";
+  elements.normalMinutes.disabled = !canMutate();
+  elements.timerRule.hidden = false;
   elements.timerRule.textContent = boss.contentType === "dungeon"
-    ? "Confirmed 4 hour respawn between bosses"
+    ? "6 hour default · editable"
     : "Estimated 75 minute to 3 hour respawn — not confirmed";
   elements.respawnTime.textContent = status.state === "unknown" ? "No kill time recorded" : status.ready ? `Spawned ${formatDuration(status.elapsed)} ago — may already be defeated` : `${boss.estimated || boss.contentType !== "dungeon" ? "Estimated" : "Expected"} at ${formatClock(boss.respawnAt)}`;
   elements.killBoss.querySelector("span").textContent = canSuggest() ? `Suggest ${boss.contentType === "dungeon" ? "dungeon" : "boss"} defeated now` : "Mark boss defeated";
@@ -1349,7 +1352,8 @@ $("#killBoss").addEventListener("click", async () => {
 });
 
 elements.normalMinutes.addEventListener("input", (event) => {
-  selectedBoss().respawnMinutes = clampNormalMinutes(event.target.value);
+  const boss = selectedBoss();
+  boss.respawnMinutes = boss.contentType === "dungeon" ? clampEliteMinutes(event.target.value) : clampNormalMinutes(event.target.value);
   render();
 });
 elements.generatePublicAccess.addEventListener("click", async () => {
@@ -1401,7 +1405,8 @@ elements.suggestionsPanel.addEventListener("click", async (event) => {
 });
 elements.normalMinutes.addEventListener("change", async () => { await persist(selectedBoss()); });
 elements.eliteMinutes.addEventListener("input", (event) => {
-  selectedElite().respawnMinutes = clampEliteMinutes(event.target.value);
+  const elite = selectedElite();
+  elite.respawnMinutes = clampEliteMinutes(event.target.value, getEliteRespawnMinutes(elite.region));
   render();
 });
 elements.eliteMinutes.addEventListener("change", async () => { await persist(selectedElite()); });
@@ -1465,7 +1470,7 @@ function openTimeDialog(type) {
   const killedAt = record.respawnAt !== null ? record.respawnAt - minutes * 60 * 1000 : Date.now();
   elements.respawnInput.value = new Date(killedAt - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
   elements.timeDialogTitle.textContent = type === "elite" ? "Enter Elite kill time" : record.contentType === "dungeon" ? "Enter dungeon boss kill time" : "Enter normal boss kill time";
-  elements.timeDialogText.textContent = type === "elite" ? `The ${record.respawnMinutes} minute Elite respawn will be calculated from this time.` : record.contentType === "dungeon" ? "The fixed 4 hour dungeon respawn will be calculated from this time." : `The ${record.respawnMinutes} minute estimate will be calculated from this time.`;
+  elements.timeDialogText.textContent = type === "elite" ? `The ${record.respawnMinutes} minute Elite respawn will be calculated from this time.` : `The ${record.respawnMinutes} minute ${record.contentType === "dungeon" ? "dungeon respawn" : "estimate"} will be calculated from this time.`;
   const canEstimate = true;
   elements.estimatedTimeLabel.hidden = !canEstimate;
   elements.estimatedTime.checked = canEstimate && record.estimated === true;
