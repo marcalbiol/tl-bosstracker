@@ -47,7 +47,7 @@ let sessionMode = localStorage.getItem(guestModeKey) === "guest" ? "guest" : "sh
 const saved = sessionMode === "guest" ? readStorage(guestStorageKey) : {};
 const legacySaved = readStorage(legacyStorageKey);
 let spawnOverlayVisible = localStorage.getItem(overlayPreferenceKey) !== "off";
-const normalizedBossRecord = (boss, value) => normalizeNormalRecord(value, boss.contentType === "dungeon" ? clampEliteMinutes(value?.respawnMinutes ?? boss.respawnMinutes ?? DUNGEON_RESPAWN_MINUTES) : null);
+const normalizedBossRecord = (boss, value) => normalizeNormalRecord(value, boss.contentType === "dungeon" ? clampEliteMinutes(value?.respawnAt == null && value?.respawnMinutes === 240 ? DUNGEON_RESPAWN_MINUTES : value?.respawnMinutes ?? boss.respawnMinutes ?? DUNGEON_RESPAWN_MINUTES) : null);
 const confirmedEliteRegions = new Set(["laslan", "stonegard"]);
 const normalizeOverlayRecord = (region, value) => ({
   id: `overlay:${region}`,
