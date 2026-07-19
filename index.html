@@ -225,6 +225,16 @@
         <div id="publicAccessControls" class="invite-actions" hidden><button id="generatePublicAccess" type="button">Generate public link + PIN</button><button id="copyPublicAccess" type="button" hidden>Copy public link</button></div>
         <output id="publicAccessLink" class="invite-link"></output>
         <output id="publicAccessPin" class="invite-link"></output>
+        <section class="discord-integration" aria-labelledby="discordWebhookTitle">
+          <h3 id="discordWebhookTitle">Discord notifications</h3>
+          <p id="discordWebhookStatus">Not connected.</p>
+          <form id="discordWebhookForm" class="alias-form">
+            <label for="discordWebhookUrl">Channel webhook URL</label>
+            <input id="discordWebhookUrl" type="password" autocomplete="off" maxlength="400" placeholder="https://discord.com/api/webhooks/…" />
+            <button id="connectDiscord" type="submit">Connect</button>
+          </form>
+          <button id="disconnectDiscord" type="button" hidden>Disconnect Discord</button>
+        </section>
         <button id="deleteSession" class="danger-button" type="button">Delete session</button>
       </section>
       <section id="memberPanel" hidden>

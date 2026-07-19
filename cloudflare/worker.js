@@ -1,5 +1,6 @@
 import { createHmac, randomInt, randomUUID } from "node:crypto";
 import { validateStateUpdate } from "../state-schema.js";
+import { DUNGEONS, REGIONS, ZONES } from "../zones.js";
 import {
   AUTH_TTL_MS,
   SESSION_COOKIE,
@@ -15,11 +16,15 @@ import {
 
 const DISCORD_API = "https://discord.com/api/v10";
 const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const TEN_MINUTES_MS = 10 * 60 * 1000;
+const ONE_MINUTE_MS = 60 * 1000;
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 const RATE_LIMIT_RETRY_AFTER_SECONDS = 60;
 const EXPECTED_UNIQUE_CONFLICT = /UNIQUE constraint failed:\s*(?:session_members\.user_id|boss_sessions\.owner_user_id)(?::|$)/i;
 const PUBLIC_SESSION_COOKIE = "tl_public_boss_session";
 const PUBLIC_PIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const DISCORD_WEBHOOK_PATH = /^\/api(?:\/v10)?\/webhooks\/(\d{17,20})\/([A-Za-z0-9._-]{10,200})$/;
 
 class HttpError extends Error {
   constructor(status, message, details = {}) {
@@ -94,6 +99,151 @@ async function readJson(request) {
 async function readOptionalJson(request) {
   if (!request.headers.get("Content-Type")?.includes("application/json")) return {};
   return readJson(request);
+}
+
+const bytesFromBase64 = (value) => Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
+const bytesToBase64 = (value) => btoa(String.fromCharCode(...new Uint8Array(value)));
+
+async function webhookEncryptionKey(env) {
+  let raw;
+  try { raw = bytesFromBase64(env.DISCORD_WEBHOOK_ENCRYPTION_KEY); } catch { /* handled below */ }
+  if (raw?.byteLength !== 32) throw new HttpError(503, "Discord notifications are not configured");
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+async function encryptWebhookUrl(value, env) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await webhookEncryptionKey(env), new TextEncoder().encode(value));
+  return { encryptedUrl: bytesToBase64(encrypted), iv: bytesToBase64(iv) };
+}
+
+async function decryptWebhookUrl(encryptedUrl, iv, env) {
+  const decrypted = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: bytesFromBase64(iv) },
+    await webhookEncryptionKey(env),
+    bytesFromBase64(encryptedUrl)
+  );
+  return new TextDecoder().decode(decrypted);
+}
+
+const discordText = (value) => String(value).replace(/[\\*_~`>|]/g, "\\$&");
+
+function timerLabel(record) {
+  if (record.kind === "elite") return `${REGIONS[record.region]?.label || record.region} Elite`;
+  return [...ZONES, ...DUNGEONS].find(({ id }) => id === record.id)?.name || `Boss ${record.id}`;
+}
+
+function timerChangeMessage(audit, context) {
+  if (audit?.action === "normal_timers_reset") {
+    const actor = discordText(context.in_game_alias || context.global_name || context.username);
+    return `↩️ **All normal boss timers** reset by ${actor}.`;
+  }
+  if (!["timer_updated", "timer_reset", "respawn_estimate_updated"].includes(audit?.action)) return null;
+  const after = audit.after_payload == null ? null : JSON.parse(audit.after_payload);
+  if (!after || !["normal", "elite"].includes(after.kind)) return null;
+  const actor = discordText(context.in_game_alias || context.global_name || context.username);
+  const label = discordText(timerLabel(after));
+  if (audit.action === "timer_reset" || after.respawnAt == null) return `↩️ **${label}** timer reset by ${actor}.`;
+  if (audit.action === "respawn_estimate_updated") return `⏱️ **${label}** respawn estimate changed to ${after.respawnMinutes} minutes by ${actor}.`;
+  return `⏱️ **${label}** updated by ${actor} — spawns <t:${Math.floor(after.respawnAt / 1000)}:R>.`;
+}
+
+function timerAuditAction(before, after) {
+  if (before?.respawnAt != null && after.respawnAt == null) return "timer_reset";
+  if (before && before.respawnMinutes !== after.respawnMinutes) return "respawn_estimate_updated";
+  return "timer_updated";
+}
+
+async function postDiscordWebhook(env, sessionId, type, content, webhook) {
+  try {
+    const url = await decryptWebhookUrl(webhook.encrypted_url, webhook.iv, env);
+    const response = await fetch(`${url}?wait=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } })
+    });
+    if (!response.ok) {
+      console.warn(JSON.stringify({ event: "discord_notification_failed", sessionId, type, status: response.status }));
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.warn(JSON.stringify({ event: "discord_notification_failed", sessionId, type, errorType: error?.name || typeof error }));
+    return false;
+  }
+}
+
+async function sendDiscordMessage(env, sessionId, type, content) {
+  const webhook = await env.DB.prepare(`SELECT encrypted_url, iv FROM session_discord_webhooks
+    WHERE session_id = ?1`).bind(sessionId).first();
+  return webhook ? postDiscordWebhook(env, sessionId, type, content, webhook) : false;
+}
+
+function spawnReminderMessage(record, threshold) {
+  return `⚠️ **${discordText(timerLabel(record))}** spawns <t:${Math.floor(record.respawnAt / 1000)}:R> (${threshold}-minute warning).`;
+}
+
+async function sendSpawnNotifications(controller, env) {
+  const now = controller.scheduledTime;
+  const { results: due } = await env.DB.prepare(`
+    SELECT webhook.session_id, timer.record_id, timer.payload
+    FROM session_discord_webhooks webhook
+    JOIN session_timers timer ON timer.session_id = webhook.session_id
+    WHERE CAST(json_extract(timer.payload, '$.respawnAt') AS INTEGER) > ?1
+      AND CAST(json_extract(timer.payload, '$.respawnAt') AS INTEGER) <= ?2
+      AND json_extract(timer.payload, '$.kind') IN ('normal', 'elite')
+  `).bind(now, now + TEN_MINUTES_MS).all();
+  for (const row of due) {
+    let record;
+    try { record = validateStateUpdate(JSON.parse(row.payload)); } catch { continue; }
+    const threshold = record.respawnAt - now <= ONE_MINUTE_MS ? 1 : 10;
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO discord_spawn_notifications
+        (session_id, record_id, respawn_at, threshold_minutes)
+      VALUES (?1, ?2, ?3, ?4)
+    `).bind(row.session_id, row.record_id, record.respawnAt, threshold).run();
+    if (threshold === 1) await env.DB.prepare(`DELETE FROM discord_spawn_notifications
+      WHERE session_id=?1 AND record_id=?2 AND respawn_at=?3 AND threshold_minutes=10 AND sent_at IS NULL`)
+      .bind(row.session_id, row.record_id, record.respawnAt).run();
+  }
+
+  const { results: pending } = await env.DB.prepare(`
+    SELECT notification.session_id, notification.record_id, notification.respawn_at,
+      notification.threshold_minutes, timer.payload, webhook.encrypted_url, webhook.iv
+    FROM discord_spawn_notifications notification
+    JOIN session_discord_webhooks webhook ON webhook.session_id = notification.session_id
+    JOIN session_timers timer ON timer.session_id = notification.session_id AND timer.record_id = notification.record_id
+    WHERE notification.sent_at IS NULL AND notification.respawn_at > ?1
+      AND (notification.last_attempt_at IS NULL OR notification.last_attempt_at <= ?2)
+    ORDER BY notification.respawn_at
+  `).bind(now, now - ONE_MINUTE_MS).all();
+  for (const row of pending) {
+    let record;
+    try { record = validateStateUpdate(JSON.parse(row.payload)); } catch { continue; }
+    if (record.respawnAt !== row.respawn_at) continue;
+    const claim = await env.DB.prepare(`UPDATE discord_spawn_notifications
+      SET last_attempt_at=?5, attempt_count=attempt_count+1
+      WHERE session_id=?1 AND record_id=?2 AND respawn_at=?3 AND threshold_minutes=?4 AND sent_at IS NULL
+        AND (last_attempt_at IS NULL OR last_attempt_at <= ?6)`)
+      .bind(row.session_id, row.record_id, row.respawn_at, row.threshold_minutes, now, now - ONE_MINUTE_MS).run();
+    if (changeCount(claim) === 0) continue;
+    if (await postDiscordWebhook(env, row.session_id, `spawn_${row.threshold_minutes}m`, spawnReminderMessage(record, row.threshold_minutes), row)) {
+      await env.DB.prepare(`UPDATE discord_spawn_notifications SET sent_at=?5
+        WHERE session_id=?1 AND record_id=?2 AND respawn_at=?3 AND threshold_minutes=?4 AND sent_at IS NULL`)
+        .bind(row.session_id, row.record_id, row.respawn_at, row.threshold_minutes, now).run();
+    }
+  }
+}
+
+function parseDiscordWebhookUrl(value) {
+  if (typeof value !== "string" || value.length > 400) throw new HttpError(400, "Invalid Discord webhook");
+  let url;
+  try { url = new URL(value); } catch { throw new HttpError(400, "Invalid Discord webhook"); }
+  const match = DISCORD_WEBHOOK_PATH.exec(url.pathname);
+  if (url.protocol !== "https:" || url.hostname !== "discord.com" || url.port || url.username || url.password || url.search || url.hash || !match) {
+    throw new HttpError(400, "Invalid Discord webhook");
+  }
+  return { url: url.toString(), webhookId: match[1] };
 }
 
 const publicPin = () => Array.from({ length: 6 }, () => PUBLIC_PIN_ALPHABET[randomInt(PUBLIC_PIN_ALPHABET.length)]).join("");
@@ -238,6 +388,7 @@ function stateAuditStatement(env, request, context, update, now) {
       SELECT (SELECT payload FROM session_timers WHERE session_id = ?1 AND record_id = ?4) AS payload
     ) AS previous
     WHERE ${currentWriter}
+    RETURNING action, record_id, before_payload, after_payload
   `).bind(
     context.session_id, context.user_id, payload, String(update.id), now,
     meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId
@@ -256,6 +407,7 @@ function normalResetAuditStatement(env, request, context, now) {
         WHERE session_id = ?1 AND json_extract(payload, '$.kind') = 'normal'),
       ?3, ?4, ?5, ?6, ?7, ?8
     WHERE ${currentWriter}
+    RETURNING action, record_id, before_payload, after_payload
   `).bind(
     context.session_id, context.user_id, now,
     meta.ipHash, meta.country, meta.colo, meta.userAgent, meta.rayId
@@ -429,6 +581,49 @@ async function updateSession(request, env) {
     .bind(name, now, context.session_id, context.user_id).first();
   if (!result) throw new HttpError(403, "Forbidden");
   return json({ id: result.id, name: result.name, accessMode: result.access_mode, lastWriteAt: now });
+}
+
+async function getDiscordIntegration(request, env) {
+  const context = requireAuth(await authContext(request, env));
+  requireOwner(context);
+  const webhook = await env.DB.prepare(`SELECT webhook_name, channel_id FROM session_discord_webhooks
+    WHERE session_id = ?1`).bind(context.session_id).first();
+  return json(webhook ? { connected: true, webhookName: webhook.webhook_name, channelId: webhook.channel_id } : { connected: false });
+}
+
+async function connectDiscordIntegration(request, env) {
+  const context = requireAuth(await authContext(request, env));
+  requireOrigin(request);
+  requireOwner(context);
+  const { url, webhookId } = parseDiscordWebhookUrl((await readJson(request)).webhookUrl);
+  let response;
+  try { response = await fetch(url); } catch { throw new HttpError(400, "Invalid Discord webhook"); }
+  if (!response.ok) throw new HttpError(400, "Invalid Discord webhook");
+  let webhook;
+  try { webhook = await response.json(); } catch { throw new HttpError(400, "Invalid Discord webhook"); }
+  if (String(webhook?.id) !== webhookId || !/^\d{17,20}$/.test(String(webhook?.channel_id || ""))) throw new HttpError(400, "Invalid Discord webhook");
+  const name = typeof webhook.name === "string" && webhook.name.trim() ? webhook.name.trim().slice(0, 80) : "Boss Tracker";
+  const encrypted = await encryptWebhookUrl(url, env);
+  const now = Date.now();
+  await env.DB.prepare(`
+    INSERT INTO session_discord_webhooks
+      (session_id, webhook_id, webhook_name, channel_id, encrypted_url, iv, created_at, updated_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+    ON CONFLICT(session_id) DO UPDATE SET webhook_id=excluded.webhook_id, webhook_name=excluded.webhook_name,
+      channel_id=excluded.channel_id, encrypted_url=excluded.encrypted_url, iv=excluded.iv, updated_at=excluded.updated_at
+  `).bind(context.session_id, webhookId, name, String(webhook.channel_id), encrypted.encryptedUrl, encrypted.iv, now).run();
+  return json({ connected: true, webhookName: name, channelId: String(webhook.channel_id) });
+}
+
+async function disconnectDiscordIntegration(request, env) {
+  const context = requireAuth(await authContext(request, env));
+  requireOrigin(request);
+  requireOwner(context);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM session_discord_webhooks WHERE session_id = ?1").bind(context.session_id),
+    env.DB.prepare("DELETE FROM discord_spawn_notifications WHERE session_id = ?1").bind(context.session_id)
+  ]);
+  return json({ connected: false });
 }
 
 async function createPublicAccess(request, env) {
@@ -788,7 +983,7 @@ async function getPublicState(request, env) {
   return json(Object.fromEntries(records.map((record) => [record.id, record])));
 }
 
-async function patchState(request, env) {
+async function patchState(request, env, ctx) {
   const context = requireAuth(await authContext(request, env));
   requireOrigin(request);
   requireMember(context);
@@ -809,10 +1004,12 @@ async function patchState(request, env) {
     guardedTouchStatement(env, context.session_id, context.user_id, now)
   ]);
   if (changeCount(results[0]) === 0) throw new HttpError(403, "Forbidden");
+  const message = timerChangeMessage(batchRow(results[0]), context);
+  if (message) ctx?.waitUntil(sendDiscordMessage(env, context.session_id, "timer_change", message));
   return json(update);
 }
 
-async function resetNormal(request, env) {
+async function resetNormal(request, env, ctx) {
   const context = requireAuth(await authContext(request, env));
   requireOrigin(request);
   requireMember(context);
@@ -832,6 +1029,8 @@ async function resetNormal(request, env) {
     guardedTouchStatement(env, context.session_id, context.user_id, now)
   ]);
   if (changeCount(results[0]) === 0) throw new HttpError(403, "Forbidden");
+  const message = timerChangeMessage(batchRow(results[0]), context);
+  if (message) ctx?.waitUntil(sendDiscordMessage(env, context.session_id, "timer_reset", message));
   return json({ reset: true });
 }
 
@@ -895,7 +1094,7 @@ async function listSuggestions(request, env) {
   })) });
 }
 
-async function resolveSuggestion(request, env, id, action) {
+async function resolveSuggestion(request, env, id, action, ctx) {
   const context = requireAuth(await authContext(request, env));
   requireOrigin(request);
   requireOwner(context);
@@ -919,7 +1118,10 @@ async function resolveSuggestion(request, env, id, action) {
   if ((currentPayload?.respawnAt ?? null) !== (suggestion.timer_respawn_at ?? null)) throw new HttpError(409, "Suggestion is stale");
   if (suggestion.kind === "next_spawn" && (!currentPayload || payload.respawnAt !== currentPayload.respawnAt || currentPayload.respawnAt <= now)) throw new HttpError(409, "Suggestion is stale");
 
+  const timerSuggestion = suggestion.kind === "kill_time";
+  const auditAction = timerSuggestion ? timerAuditAction(currentPayload, payload) : null;
   await env.DB.batch([
+    ...(timerSuggestion ? [auditStatement(env, request, context, context.session_id, auditAction, String(payload.id), currentPayload, payload, now)] : []),
     env.DB.prepare(`
       INSERT INTO session_timers (session_id, record_id, payload, updated_at)
       VALUES (?1, ?2, ?3, ?4)
@@ -930,6 +1132,10 @@ async function resolveSuggestion(request, env, id, action) {
     env.DB.prepare("UPDATE boss_sessions SET last_write_at = ?1 WHERE id = ?2 AND owner_user_id = ?3")
       .bind(now, context.session_id, context.user_id)
   ]);
+  if (timerSuggestion) {
+    const message = timerChangeMessage({ action: auditAction, after_payload: JSON.stringify(payload) }, context);
+    if (message) ctx?.waitUntil(sendDiscordMessage(env, context.session_id, "timer_change", message));
+  }
   return json({ id, status: "accepted", payload });
 }
 
@@ -963,7 +1169,7 @@ async function getAudit(request, env) {
   return json({ items, nextCursor: items.length === limit ? items.at(-1).id : null });
 }
 
-async function route(request, env) {
+async function route(request, env, ctx) {
   const { pathname } = new URL(request.url);
   if (pathname === "/api/auth/discord" && request.method === "GET") return startDiscord(request, env);
   if (pathname === "/api/auth/discord/callback" && request.method === "GET") return discordCallback(request, env);
@@ -973,6 +1179,9 @@ async function route(request, env) {
   if (pathname === "/api/sessions" && request.method === "POST") return createSession(request, env);
   if (pathname === "/api/session/invite" && request.method === "POST") return createInvite(request, env);
   if (pathname === "/api/session/public-access" && request.method === "POST") return createPublicAccess(request, env);
+  if (pathname === "/api/session/discord" && request.method === "GET") return getDiscordIntegration(request, env);
+  if (pathname === "/api/session/discord" && request.method === "PUT") return connectDiscordIntegration(request, env);
+  if (pathname === "/api/session/discord" && request.method === "DELETE") return disconnectDiscordIntegration(request, env);
   if (pathname === "/api/session" && request.method === "PATCH") return updateSession(request, env);
   if (pathname === "/api/session/join" && request.method === "POST") return joinSession(request, env);
   if (pathname === "/api/public/session/join" && request.method === "POST") return joinPublicSession(request, env);
@@ -981,7 +1190,7 @@ async function route(request, env) {
   if (pathname === "/api/public/suggestions" && request.method === "POST") return createPublicSuggestion(request, env);
   if (pathname === "/api/session/suggestions" && request.method === "GET") return listSuggestions(request, env);
   const suggestion = pathname.match(/^\/api\/session\/suggestions\/([^/]+)\/(accept|reject)$/);
-  if (suggestion && request.method === "POST") return resolveSuggestion(request, env, decodeURIComponent(suggestion[1]), suggestion[2]);
+  if (suggestion && request.method === "POST") return resolveSuggestion(request, env, decodeURIComponent(suggestion[1]), suggestion[2], ctx);
   if (pathname === "/api/session/members" && request.method === "GET") return listMembers(request, env);
   const member = pathname.match(/^\/api\/session\/members\/([^/]+)$/);
   if (member && request.method === "PATCH") return updateMember(request, env, decodeURIComponent(member[1]));
@@ -989,19 +1198,19 @@ async function route(request, env) {
   if (pathname === "/api/session/membership" && request.method === "DELETE") return leaveSession(request, env);
   if (pathname === "/api/session" && request.method === "DELETE") return deleteSession(request, env);
   if (pathname === "/api/state" && request.method === "GET") return getState(request, env);
-  if (pathname === "/api/state" && request.method === "PATCH") return patchState(request, env);
-  if (pathname === "/api/state/reset-normal" && request.method === "POST") return resetNormal(request, env);
+  if (pathname === "/api/state" && request.method === "PATCH") return patchState(request, env, ctx);
+  if (pathname === "/api/state/reset-normal" && request.method === "POST") return resetNormal(request, env, ctx);
   if (pathname === "/api/audit" && request.method === "GET") return getAudit(request, env);
   if (pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
   return env.ASSETS.fetch(request);
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
       const rateLimited = await enforceApiRateLimit(request, env);
       if (rateLimited) return withSecurityHeaders(rateLimited);
-      return withSecurityHeaders(await route(request, env));
+      return withSecurityHeaders(await route(request, env, ctx));
     } catch (error) {
       if (error instanceof HttpError) return withSecurityHeaders(json({ error: error.message, ...error.details }, error.status));
       if (EXPECTED_UNIQUE_CONFLICT.test(error instanceof Error ? error.message : "")) return withSecurityHeaders(json({ error: "Conflict" }, 409));
@@ -1012,10 +1221,13 @@ export default {
   },
 
   async scheduled(controller, env) {
+    if (controller.cron === "* * * * *") return sendSpawnNotifications(controller, env);
     await env.DB.batch([
       env.DB.prepare("DELETE FROM boss_sessions WHERE last_write_at < ?1").bind(controller.scheduledTime - FIVE_DAYS_MS),
       env.DB.prepare("DELETE FROM auth_sessions WHERE expires_at <= ?1").bind(controller.scheduledTime),
-      env.DB.prepare("UPDATE boss_sessions SET invite_hash=NULL, invite_expires_at=NULL WHERE invite_expires_at <= ?1").bind(controller.scheduledTime)
+      env.DB.prepare("UPDATE boss_sessions SET invite_hash=NULL, invite_expires_at=NULL WHERE invite_expires_at <= ?1").bind(controller.scheduledTime),
+      env.DB.prepare("DELETE FROM discord_spawn_notifications WHERE sent_at < ?1 OR respawn_at <= ?2")
+        .bind(controller.scheduledTime - SEVEN_DAYS_MS, controller.scheduledTime - ONE_MINUTE_MS)
     ]);
   }
 };

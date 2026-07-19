@@ -731,6 +731,50 @@ test("enforces reader, writer, and owner controls and runs owner member actions"
   assert.equal(owner.document.querySelector("#copyInvite").hidden, true);
 });
 
+test("only owners can manage the session Discord webhook", async () => {
+  const reader = await mountRole("reader");
+  await reader.module.appReady;
+  reader.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(reader.requests.some(({ path }) => path === "/api/session/discord"), false);
+
+  let connected = false;
+  const owner = await mount({ respond: async (path, options = {}) => {
+    if (path === "/api/me") return json(active("owner"));
+    if (path === "/api/state") return json({});
+    if (path === "/api/session/members") return json({ members: [{ ...profile("owner"), role: "owner", canWrite: true }] });
+    if (path === "/api/session/discord" && !options.method) return json(connected
+      ? { connected: true, webhookName: "Boss Tracker", channelId: "987654321098765432" }
+      : { connected: false });
+    if (path === "/api/session/discord" && options.method === "PUT") {
+      connected = true;
+      assert.deepEqual(JSON.parse(options.body), { webhookUrl: "https://discord.com/api/webhooks/123/token-value" });
+      return json({ connected: true, webhookName: "Boss Tracker", channelId: "987654321098765432" });
+    }
+    if (path === "/api/session/discord" && options.method === "DELETE") {
+      connected = false;
+      return json({ connected: false });
+    }
+    throw new Error(`Unexpected Discord UI request: ${options.method || "GET"} ${path}`);
+  } });
+  await owner.module.appReady;
+  owner.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(owner.document.querySelector("#discordWebhookUrl").type, "password");
+  assert.match(owner.document.querySelector("#discordWebhookStatus").textContent, /Not connected/);
+
+  owner.document.querySelector("#discordWebhookUrl").value = "https://discord.com/api/webhooks/123/token-value";
+  owner.document.querySelector("#discordWebhookForm").dispatchEvent(new owner.window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  assert.match(owner.document.querySelector("#discordWebhookStatus").textContent, /Boss Tracker/);
+  assert.equal(owner.document.querySelector("#disconnectDiscord").hidden, false);
+
+  owner.document.querySelector("#disconnectDiscord").click();
+  await settle();
+  assert.match(owner.document.querySelector("#discordWebhookStatus").textContent, /Not connected/);
+  assert.equal(owner.requests.filter(({ path }) => path === "/api/session/discord").length, 3);
+});
+
 test("restores a still-current owner invite after reloading", async () => {
   const storage = memoryStorage();
   const expiresAt = Date.now() + 60_000;

@@ -55,9 +55,26 @@ test("location suggestion migration separates timer and pin suggestions", () => 
   assert.match(sql, /INSERT INTO session_suggestions_new SELECT \* FROM session_suggestions/i);
 });
 
-test("Wrangler schedules daily expiry cleanup and contains no secret values", () => {
+test("Discord notification migration encrypts per-session webhooks and deduplicates spawn alerts", () => {
+  const path = new URL("./migrations/0008_discord_notifications.sql", import.meta.url);
+  assert.equal(existsSync(path), true, "0008 Discord notification migration must exist");
+  const sql = readFileSync(path, "utf8");
+  assert.match(sql, /CREATE TABLE session_discord_webhooks/i);
+  assert.match(sql, /encrypted_url TEXT NOT NULL/i);
+  assert.match(sql, /iv TEXT NOT NULL/i);
+  assert.match(sql, /session_id TEXT PRIMARY KEY REFERENCES boss_sessions\(id\) ON DELETE CASCADE/i);
+  assert.match(sql, /CREATE TABLE discord_spawn_notifications/i);
+  assert.match(sql, /CHECK\s*\(threshold_minutes IN \(1,\s*10\)\)/i);
+  assert.match(sql, /PRIMARY KEY\s*\(session_id,\s*record_id,\s*respawn_at,\s*threshold_minutes\)/i);
+  assert.match(sql, /sent_at INTEGER/i);
+  assert.match(sql, /last_attempt_at INTEGER/i);
+  assert.match(sql, /attempt_count INTEGER NOT NULL DEFAULT 0/i);
+  assert.doesNotMatch(sql, /webhook_url/i);
+});
+
+test("Wrangler schedules minute alerts plus daily expiry cleanup and contains no secret values", () => {
   const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
-  assert.match(config, /"crons"\s*:\s*\[\s*"0 0 \* \* \*"\s*\]/);
+  assert.match(config, /"crons"\s*:\s*\[\s*"\* \* \* \* \*"\s*,\s*"0 0 \* \* \*"\s*\]/);
   assert.match(config, /"APP_ORIGIN"\s*:\s*"https:\/\/tnlbosstracker\.com"/);
   assert.match(config, /"run_worker_first"\s*:\s*true/);
   assert.doesNotMatch(config, /DISCORD_CLIENT_SECRET|SESSION_SECRET/);

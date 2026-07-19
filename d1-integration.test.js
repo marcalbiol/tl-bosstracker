@@ -7,7 +7,7 @@ import worker from "./cloudflare/worker.js";
 import { SESSION_COOKIE, hashToken } from "./cloudflare/auth-utils.js";
 
 const origin = "https://tracker.example";
-const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql", "0006_public_sessions.sql", "0007_location_suggestions.sql"];
+const files = ["0001_create_timers.sql", "0002_create_audit_log.sql", "0003_discord_sessions.sql", "0004_user_alias.sql", "0005_invite_expiry.sql", "0006_public_sessions.sql", "0007_location_suggestions.sql", "0008_discord_notifications.sql"];
 
 async function harness(t) {
   const mf = new Miniflare({
@@ -34,6 +34,7 @@ const env = (DB) => ({
   APP_ORIGIN: origin,
   DISCORD_CLIENT_ID: "client",
   DISCORD_CLIENT_SECRET: "provider-secret",
+  DISCORD_WEBHOOK_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
   SESSION_SECRET: "session-secret"
 });
 
@@ -131,6 +132,27 @@ test("real D1 enforces one membership, cascades, and rolls back a failed batch",
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_members WHERE session_id='s1'"), 0);
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM discord_users"), 2);
   assert.equal(await scalar(db, "SELECT count(*) AS value FROM auth_sessions"), 2);
+});
+
+test("D1 stores Discord webhook credentials encrypted and cascades them with the session", async (t) => {
+  const db = await harness(t);
+  const token = await user(db, "100");
+  await session(db);
+  const webhookUrl = "https://discord.com/api/webhooks/123456789012345678/secret-token";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ id: "123456789012345678", name: "Boss Tracker", channel_id: "987654321098765432" });
+  try {
+    const response = await worker.fetch(apiRequest("/api/session/discord", token, { method: "PUT", body: { webhookUrl } }), env(db));
+    assert.equal(response.status, 200);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const stored = await db.prepare("SELECT * FROM session_discord_webhooks WHERE session_id='s1'").first();
+  assert.equal(stored.webhook_id, "123456789012345678");
+  assert.equal(stored.encrypted_url.includes("secret-token"), false);
+  assert.equal(stored.iv.includes("secret-token"), false);
+  await db.prepare("DELETE FROM boss_sessions WHERE id='s1'").run();
+  assert.equal(await scalar(db, "SELECT count(*) AS value FROM session_discord_webhooks"), 0);
 });
 
 test("invites expire after 24 hours and rotation invalidates the previous code", async (t) => {

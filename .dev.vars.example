@@ -1,4 +1,5 @@
 DISCORD_CLIENT_ID=your-discord-client-id
 DISCORD_CLIENT_SECRET=your-discord-client-secret
+DISCORD_WEBHOOK_ENCRYPTION_KEY=base64-encoded-32-byte-key
 SESSION_SECRET=replace-with-a-long-random-value
 APP_ORIGIN=http://localhost:8787

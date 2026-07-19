@@ -72,7 +72,7 @@ test("releases shared reset state before reloading after a failed reset", async 
 test("documents Discord sessions and local-safe operations without legacy PIN guidance", async () => {
   const readme = await readFile(new URL("./README.md", import.meta.url), "utf8");
   const varsExample = await readFile(new URL("./.dev.vars.example", import.meta.url), "utf8");
-  for (const variable of ["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "SESSION_SECRET", "APP_ORIGIN"]) {
+  for (const variable of ["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "DISCORD_WEBHOOK_ENCRYPTION_KEY", "SESSION_SECRET", "APP_ORIGIN"]) {
     assert.match(readme, new RegExp(variable));
     assert.match(varsExample, new RegExp(variable));
   }
@@ -82,6 +82,9 @@ test("documents Discord sessions and local-safe operations without legacy PIN gu
   assert.match(readme, /explicit approval/i);
   assert.match(readme, /sanitized/i);
   assert.match(readme, /off.*all.*elite-dungeon/is);
+  assert.match(readme, /incoming webhook/i);
+  assert.match(readme, /10.minute.*1.minute/is);
+  assert.match(readme, /wrangler secret put DISCORD_WEBHOOK_ENCRYPTION_KEY/i);
   assert.doesNotMatch(readme, /ACCESS_PIN|four-digit shared PIN|offline queue|anonymous browser actor|POST \/api\/auth|Signed session cookie/i);
   assert.doesNotMatch(readme, /wrangler d1 migrations apply[^\n]*--remote|npx wrangler deploy\s*```/i);
 });

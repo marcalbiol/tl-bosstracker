@@ -15,7 +15,7 @@
     }
   ],
   "triggers": {
-    "crons": ["0 0 * * *"]
+    "crons": ["* * * * *", "0 0 * * *"]
   },
   "assets": {
     "directory": ".",

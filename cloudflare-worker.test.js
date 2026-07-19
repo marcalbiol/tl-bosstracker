@@ -28,7 +28,7 @@ function fakeDb({ auth = null, first = {}, all = {}, batchError = null, batchCha
         },
         async run() {
           history.push({ kind: "run", sql, args: this.args });
-          return { success: true };
+          return { success: true, meta: { changes: typeof batchChanges === "function" ? batchChanges(sql, this.args, -1) : batchChanges } };
         }
       };
       return statement;
@@ -67,6 +67,7 @@ const envFor = (DB, extra = {}) => ({
   APP_ORIGIN: "https://tracker.example",
   DISCORD_CLIENT_ID: "client-id",
   DISCORD_CLIENT_SECRET: "client-secret",
+  DISCORD_WEBHOOK_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
   SESSION_SECRET: "session-secret",
   ...extra
 });
@@ -310,6 +311,166 @@ test("users can update their own in-game alias", async () => {
   assert.equal((await worker.fetch(request("/api/me", { method: "PATCH", body: { inGameAlias: "Nope" }, origin: false }), envFor(DB))).status, 403);
 });
 
+test("only owners can inspect, connect, and disconnect a per-session Discord webhook", async () => {
+  const reader = fakeDb({ auth: user({ id: "200", sessionId: "s1", ownerId: "100" }) });
+  assert.equal((await worker.fetch(request("/api/session/discord"), envFor(reader))).status, 403);
+  assert.equal((await worker.fetch(request("/api/session/discord", { method: "PUT", body: { webhookUrl: "https://discord.com/api/webhooks/123/token" } }), envFor(reader))).status, 403);
+
+  const owner = fakeDb({
+    auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }),
+    first: { "FROM session_discord_webhooks": { webhook_name: "Boss Tracker", channel_id: "987654321098765432" } }
+  });
+  const status = await worker.fetch(request("/api/session/discord"), envFor(owner));
+  assert.deepEqual(await status.json(), { connected: true, webhookName: "Boss Tracker", channelId: "987654321098765432" });
+
+  const webhookUrl = "https://discord.com/api/webhooks/123456789012345678/secret-token";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(String(url), webhookUrl);
+    assert.equal(options, undefined);
+    return Response.json({ id: "123456789012345678", name: "Boss Tracker", channel_id: "987654321098765432" });
+  };
+  try {
+    const connected = await worker.fetch(request("/api/session/discord", { method: "PUT", body: { webhookUrl } }), envFor(owner));
+    assert.equal(connected.status, 200);
+    assert.deepEqual(await connected.json(), { connected: true, webhookName: "Boss Tracker", channelId: "987654321098765432" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const stored = owner.history.find(({ sql }) => sql?.includes("INSERT INTO session_discord_webhooks"));
+  assert.ok(stored);
+  assert.equal(stored.args.includes(webhookUrl), false);
+  assert.equal(stored.args.some((value) => String(value).includes("secret-token")), false);
+  assert.ok(stored.args.includes("123456789012345678"));
+
+  const removed = await worker.fetch(request("/api/session/discord", { method: "DELETE" }), envFor(owner));
+  assert.deepEqual(await removed.json(), { connected: false });
+  assert.ok(lastBatch(owner).some(({ sql }) => sql.includes("DELETE FROM session_discord_webhooks")));
+  assert.ok(lastBatch(owner).some(({ sql }) => sql.includes("DELETE FROM discord_spawn_notifications")));
+});
+
+test("Discord webhook setup rejects non-canonical URLs before any external request", async () => {
+  const DB = fakeDb({ auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }) });
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls += 1; return Response.json({}); };
+  try {
+    for (const webhookUrl of [
+      "http://discord.com/api/webhooks/123/token",
+      "https://evil.example/api/webhooks/123/token",
+      "https://discord.com/api/webhooks/123/token?wait=true",
+      "https://discord.com/api/webhooks/123/token/extra",
+      "https://user:pass@discord.com/api/webhooks/123/token"
+    ]) {
+      const response = await worker.fetch(request("/api/session/discord", { method: "PUT", body: { webhookUrl } }), envFor(DB));
+      assert.equal(response.status, 400, webhookUrl);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(calls, 0);
+});
+
+test("confirmed timer updates post a mention-safe Discord message through waitUntil", async () => {
+  const first = {};
+  const DB = fakeDb({
+    auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }),
+    first,
+    batchRows: {
+      "INSERT INTO session_audit_log": [{
+        action: "timer_updated",
+        record_id: "1",
+        before_payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 }),
+        after_payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: 2_000_000_000_000, respawnMinutes: 150 })
+      }]
+    }
+  });
+  const env = envFor(DB);
+  const webhookUrl = "https://discord.com/api/webhooks/123456789012345678/secret-token";
+  const posts = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (!options) return Response.json({ id: "123456789012345678", name: "Boss Tracker", channel_id: "987654321098765432" });
+    posts.push({ url: String(url), options });
+    return Response.json({ id: "message" });
+  };
+  try {
+    assert.equal((await worker.fetch(request("/api/session/discord", { method: "PUT", body: { webhookUrl } }), env)).status, 200);
+    const stored = DB.history.find(({ sql }) => sql?.includes("INSERT INTO session_discord_webhooks"));
+    first["FROM session_discord_webhooks"] = {
+      webhook_name: "Boss Tracker",
+      channel_id: "987654321098765432",
+      encrypted_url: stored.args[4],
+      iv: stored.args[5]
+    };
+    const pending = [];
+    const response = await worker.fetch(request("/api/state", {
+      method: "PATCH",
+      body: { id: 1, kind: "normal", respawnAt: 2_000_000_000_000, respawnMinutes: 150 }
+    }), env, { waitUntil: (promise) => pending.push(promise) });
+    assert.equal(response.status, 200);
+    assert.equal(pending.length, 1);
+    await Promise.all(pending);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, `${webhookUrl}?wait=true`);
+  const message = JSON.parse(posts[0].options.body);
+  assert.deepEqual(message.allowed_mentions, { parse: [] });
+  assert.match(message.content, /Fonos Basin/);
+  assert.match(message.content, /<t:2000000000:R>/);
+  assert.match(message.content, /Muraji/);
+});
+
+test("map and next-spawn state changes do not schedule Discord messages", async () => {
+  const DB = fakeDb({
+    auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }),
+    batchRows: { "INSERT INTO session_audit_log": [{
+      action: "spawn_locations_updated",
+      record_id: "overlay:laslan",
+      before_payload: null,
+      after_payload: JSON.stringify({ id: "overlay:laslan", kind: "overlay", region: "laslan", points: [] })
+    }] }
+  });
+  const pending = [];
+  const response = await worker.fetch(request("/api/state", {
+    method: "PATCH",
+    body: { id: "overlay:laslan", kind: "overlay", region: "laslan", points: [] }
+  }), envFor(DB), { waitUntil: (promise) => pending.push(promise) });
+  assert.equal(response.status, 200);
+  assert.equal(pending.length, 0);
+});
+
+test("normal reset and accepted timer suggestions schedule Discord notifications", async () => {
+  const DB = fakeDb({
+    auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }),
+    first: {
+      "FROM session_suggestions": {
+        id: "suggestion-1", kind: "kill_time", status: "pending", record_id: "1", timer_respawn_at: null,
+        payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: 2_000_000_000_000, respawnMinutes: 150 })
+      },
+      "SELECT payload FROM session_timers": { payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: null, respawnMinutes: 150 }) }
+    },
+    batchRows: { "INSERT INTO session_audit_log": [{
+      action: "normal_timers_reset", record_id: null, before_payload: "[]", after_payload: "[]"
+    }] }
+  });
+  const pending = [];
+  assert.equal((await worker.fetch(request("/api/state/reset-normal", { method: "POST" }), envFor(DB), {
+    waitUntil: (promise) => pending.push(promise)
+  })).status, 200);
+  assert.equal(pending.length, 1);
+
+  pending.length = 0;
+  assert.equal((await worker.fetch(request("/api/session/suggestions/suggestion-1/accept", { method: "POST" }), envFor(DB), {
+    waitUntil: (promise) => pending.push(promise)
+  })).status, 200);
+  assert.equal(pending.length, 1);
+  const suggestionBatch = lastBatch(DB);
+  assert.ok(suggestionBatch.some(({ sql, args }) => sql.includes("INSERT INTO session_audit_log") && args.includes("timer_updated")));
+});
+
 test("users create one session and join another only through a hashed invite", async () => {
   const createDb = fakeDb({ auth: user() });
   const created = await worker.fetch(request("/api/sessions", { method: "POST" }), envFor(createDb));
@@ -452,4 +613,88 @@ test("normal resets batch every scoped timer and expiry is strictly older than f
   assert.equal(expiry[0].args[0], scheduledTime - 5 * 24 * 60 * 60 * 1000);
   assert.match(expiry[1].sql, /DELETE FROM auth_sessions/);
   assert.equal(expiry[1].args[0], scheduledTime);
+});
+
+test("minute cron reserves and sends deduplicated ten and one minute Discord reminders", async () => {
+  const first = {};
+  const all = {};
+  const DB = fakeDb({ auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }), first, all });
+  const env = envFor(DB);
+  const webhookUrl = "https://discord.com/api/webhooks/123456789012345678/secret-token";
+  const posts = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (!options) return Response.json({ id: "123456789012345678", name: "Boss Tracker", channel_id: "987654321098765432" });
+    posts.push({ url: String(url), body: JSON.parse(options.body) });
+    return Response.json({ id: `message-${posts.length}` });
+  };
+  try {
+    await worker.fetch(request("/api/session/discord", { method: "PUT", body: { webhookUrl } }), env);
+    const stored = DB.history.find(({ sql }) => sql?.includes("INSERT INTO session_discord_webhooks"));
+    const scheduledTime = 2_000_000_000_000;
+    const timers = [
+      { session_id: "s1", record_id: "1", payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: scheduledTime + 9 * 60_000, respawnMinutes: 150 }) },
+      { session_id: "s1", record_id: "2", payload: JSON.stringify({ id: 2, kind: "normal", respawnAt: scheduledTime + 30_000, respawnMinutes: 150 }) }
+    ];
+    all["FROM session_discord_webhooks webhook"] = timers;
+    all["FROM discord_spawn_notifications notification"] = timers.map((timer, index) => ({
+      ...timer,
+      respawn_at: JSON.parse(timer.payload).respawnAt,
+      threshold_minutes: index === 0 ? 10 : 1,
+      encrypted_url: stored.args[4],
+      iv: stored.args[5]
+    }));
+    await worker.scheduled({ scheduledTime, cron: "* * * * *" }, env);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(posts.length, 2);
+  assert.ok(posts.every(({ url }) => url === `${webhookUrl}?wait=true`));
+  assert.ok(posts.every(({ body }) => body.allowed_mentions.parse.length === 0));
+  assert.match(posts[0].body.content, /10-minute warning/);
+  assert.match(posts[1].body.content, /1-minute warning/);
+  const reservations = DB.history.filter(({ kind, sql }) => kind === "run" && sql.includes("INSERT OR IGNORE INTO discord_spawn_notifications"));
+  assert.deepEqual(reservations.map(({ args }) => args[3]), [10, 1]);
+  const claims = DB.history.filter(({ kind, sql }) => kind === "run" && sql.includes("SET last_attempt_at"));
+  assert.equal(claims.length, 2);
+  assert.ok(claims.every(({ sql }) => /last_attempt_at IS NULL OR last_attempt_at <=/i.test(sql)));
+  const sent = DB.history.filter(({ kind, sql }) => kind === "run" && sql.includes("SET sent_at"));
+  assert.equal(sent.length, 2);
+});
+
+test("failed Discord reminders remain pending and retry on the next minute cron", async () => {
+  const all = { "FROM session_discord_webhooks webhook": [] };
+  const DB = fakeDb({ auth: user({ sessionId: "s1", ownerId: "100", canWrite: 1 }), all });
+  const env = envFor(DB);
+  const webhookUrl = "https://discord.com/api/webhooks/123456789012345678/secret-token";
+  let posts = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (!options) return Response.json({ id: "123456789012345678", name: "Boss Tracker", channel_id: "987654321098765432" });
+    posts += 1;
+    return posts === 1 ? new Response("failed", { status: 500 }) : Response.json({ id: "message" });
+  };
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (line) => warnings.push(line);
+  try {
+    await worker.fetch(request("/api/session/discord", { method: "PUT", body: { webhookUrl } }), env);
+    const stored = DB.history.find(({ sql }) => sql?.includes("INSERT INTO session_discord_webhooks"));
+    const now = 2_000_000_000_000;
+    all["FROM discord_spawn_notifications notification"] = [{
+      session_id: "s1", record_id: "1", respawn_at: now + 5 * 60_000, threshold_minutes: 10,
+      payload: JSON.stringify({ id: 1, kind: "normal", respawnAt: now + 5 * 60_000, respawnMinutes: 150 }),
+      encrypted_url: stored.args[4], iv: stored.args[5]
+    }];
+    await worker.scheduled({ scheduledTime: now, cron: "* * * * *" }, env);
+    assert.equal(DB.history.filter(({ kind, sql }) => kind === "run" && sql.includes("SET sent_at")).length, 0);
+    await worker.scheduled({ scheduledTime: now + 60_000, cron: "* * * * *" }, env);
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.warn = originalWarn;
+  }
+  assert.equal(posts, 2);
+  assert.equal(DB.history.filter(({ kind, sql }) => kind === "run" && sql.includes("SET sent_at")).length, 1);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].includes("secret-token"), false);
 });

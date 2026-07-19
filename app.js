@@ -122,6 +122,7 @@ const elements = {
   spawnAlertScope: $("#spawnAlertScope"), imminentSpawnDialog: $("#imminentSpawnDialog"),
   suggestionsPanel: $("#suggestionsPanel"), suggestionAlert: $("#suggestionAlert"),
   manualRefresh: $("#manualRefresh"), sessionLabel: $("#sessionLabel"), sessionRole: $("#sessionRole"), userAvatar: $("#userAvatar"), userDisplayName: $("#userDisplayName"), aliasForm: $("#aliasForm"), aliasInput: $("#aliasInput"), switchSession: $("#switchSession"), logout: $("#logout"), sessionPanel: $("#sessionPanel"), ownerPanel: $("#ownerPanel"), memberPanel: $("#memberPanel"), membersPanel: $("#membersPanel"), memberSessionName: $("#memberSessionName"), publicSessionNameForm: $("#publicSessionNameForm"), publicSessionName: $("#publicSessionName"), generateInvite: $("#generateInvite"), copyInvite: $("#copyInvite"), inviteLink: $("#inviteLink"), publicAccessControls: $("#publicAccessControls"), generatePublicAccess: $("#generatePublicAccess"), copyPublicAccess: $("#copyPublicAccess"), publicAccessLink: $("#publicAccessLink"), publicAccessPin: $("#publicAccessPin"), memberList: $("#memberList"), leaveSession: $("#leaveSession"), deleteSession: $("#deleteSession"), historyToggle: $("#historyToggle"), historyPanel: $("#historyPanel"), historyList: $("#historyList"), loadMoreHistory: $("#loadMoreHistory"), changesToggle: $("#changesToggle"), changesDialog: $("#changesDialog"), changesClose: $("#changesClose"), helpToggle: $("#helpToggle"), helpDialog: $("#helpDialog"), helpStepTitle: $("#helpStepTitle"), helpProgress: $("#helpProgress"), helpBack: $("#helpBack"), helpNext: $("#helpNext"), helpClose: $("#helpClose"), timeDialog: $("#timeDialog"), timeDialogTitle: $("#timeDialogTitle"), timeDialogText: $("#timeDialogText"),
+  discordWebhookForm: $("#discordWebhookForm"), discordWebhookUrl: $("#discordWebhookUrl"), discordWebhookStatus: $("#discordWebhookStatus"), connectDiscord: $("#connectDiscord"), disconnectDiscord: $("#disconnectDiscord"),
   respawnInput: $("#respawnInput"), estimatedTime: $("#estimatedTime"), estimatedTimeLabel: $("#estimatedTimeLabel"), toast: $("#toast")
 };
 const mutationControls = ["#killElite", "#estimateElite", "#editEliteTime", "#resetElite", "#eliteMinutes", "#eliteLocation", "#killBoss", "#editTime", "#resetBoss", "#resetNormalTimers", "#normalMinutes", "#editSpawnOverlay", "#editNextSpawn", "#restoreSpawnOverlay", "#saveTime"];
@@ -161,6 +162,23 @@ function resetSessionPanels() {
   elements.memberList.replaceChildren();
   elements.historyList.replaceChildren();
   elements.loadMoreHistory.hidden = true;
+  renderDiscordIntegration({ connected: false });
+}
+
+function renderDiscordIntegration(integration) {
+  elements.discordWebhookStatus.textContent = integration.connected
+    ? `Connected as ${integration.webhookName} · channel ${integration.channelId}`
+    : "Not connected.";
+  elements.disconnectDiscord.hidden = !integration.connected;
+}
+
+async function loadDiscordIntegration() {
+  if (!capabilities.isOwner || !activeSession) return;
+  const sessionId = activeSession.id;
+  try {
+    const integration = await api("/api/session/discord", { cache: "no-store" });
+    if (activeSession?.id === sessionId) renderDiscordIntegration(integration);
+  } catch (error) { await handleApiFailure(error); }
 }
 
 function clearSharedState({ keepInvite = false } = {}) {
@@ -1075,6 +1093,30 @@ elements.switchSession.addEventListener("click", () => {
   showStoredInvite();
   elements.sessionPanel.showModal();
   loadMembers();
+  loadDiscordIntegration();
+});
+
+elements.discordWebhookForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const webhookUrl = elements.discordWebhookUrl.value.trim();
+  if (!webhookUrl) return notify("Discord webhook URL is required");
+  elements.connectDiscord.disabled = true;
+  try {
+    const integration = await api("/api/session/discord", { method: "PUT", body: { webhookUrl } });
+    elements.discordWebhookUrl.value = "";
+    renderDiscordIntegration(integration);
+    notify("Discord notifications connected");
+  } catch (error) { await handleApiFailure(error); }
+  finally { elements.connectDiscord.disabled = false; }
+});
+
+elements.disconnectDiscord.addEventListener("click", async () => {
+  elements.disconnectDiscord.disabled = true;
+  try {
+    renderDiscordIntegration(await api("/api/session/discord", { method: "DELETE" }));
+    notify("Discord notifications disconnected");
+  } catch (error) { await handleApiFailure(error); }
+  finally { elements.disconnectDiscord.disabled = false; }
 });
 
 elements.createSession.addEventListener("click", () => completeSetup("/api/sessions"));
