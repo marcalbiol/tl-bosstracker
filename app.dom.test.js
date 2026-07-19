@@ -329,7 +329,7 @@ test("shows inline onboarding and opens the five-step Help guide only from the n
   app.document.querySelector("#helpClose").click();
   app.document.querySelector("#changesToggle").click();
   assert.equal(app.document.querySelector("#changesDialog").open, true);
-  assert.match(app.document.querySelector("#changesDialog").textContent, /Public sessions/);
+  assert.match(app.document.querySelector("#changesDialog").textContent, /Discord channel webhook/);
   app.document.querySelector("#changesClose").click();
   assert.equal(app.document.querySelector("#changesDialog").open, false);
 });
