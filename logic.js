@@ -1,6 +1,5 @@
 export const ELITE_RESPAWN_MINUTES = 240;
-export const LONG_ELITE_RESPAWN_MINUTES = 360;
-export const DUNGEON_RESPAWN_MINUTES = 240;
+export const DUNGEON_RESPAWN_MINUTES = 360;
 export const SHARED_STATE_POLL_MS = 120_000;
 export const MANUAL_REFRESH_COOLDOWN_MS = 15_000;
 export const NORMAL_DEFAULT_MINUTES = 75;
@@ -9,13 +8,13 @@ export const NORMAL_MAX_MINUTES = 180;
 export const READY_STALE_MS = 60 * 60 * 1000;
 export const DEFAULT_NORMAL_MINUTES = NORMAL_DEFAULT_MINUTES;
 export const DEFAULT_ELITE_MINUTES = ELITE_RESPAWN_MINUTES;
+export const getEliteRespawnMinutes = (region) => region === "laslan" || region === "stonegard" ? 240 : 360;
 export const clampZoom = (scale) => Math.min(2.5, Math.max(0.75, scale));
 export const canRefresh = (lastRefreshAt, now = Date.now()) => now - lastRefreshAt >= MANUAL_REFRESH_COOLDOWN_MS;
-export const clampEliteMinutes = (value) => Math.min(1440, Math.max(
+export const clampEliteMinutes = (value, fallback = ELITE_RESPAWN_MINUTES) => Math.min(1440, Math.max(
   1,
-  Math.round(Number(value) || ELITE_RESPAWN_MINUTES)
+  Math.round(Number(value) || fallback)
 ));
-export const getEliteRespawnMinutes = (region) => region === "talandre" || region === "nix" ? LONG_ELITE_RESPAWN_MINUTES : ELITE_RESPAWN_MINUTES;
 
 export function createRequestGate() {
   let generation = 0;
@@ -71,7 +70,7 @@ export function normalizeEliteRecord(region, value = {}) {
     region,
     respawnAt: value.respawnAt ?? null,
     lastLocationId: value.lastLocationId ?? null,
-    respawnMinutes: clampEliteMinutes(value.respawnMinutes ?? getEliteRespawnMinutes(region))
+    respawnMinutes: clampEliteMinutes(value.respawnMinutes, getEliteRespawnMinutes(region))
   };
   if (value.estimated === true) record.estimated = true;
   return record;
@@ -112,7 +111,7 @@ export function migrateLegacyElites(items, remote = {}) {
       })
       .sort((a, b) => b.killedAt - a.killedAt)[0];
     return [region, normalizeEliteRecord(region, latest ? {
-      respawnAt: getRespawnAt(latest.killedAt, ELITE_RESPAWN_MINUTES),
+      respawnAt: getRespawnAt(latest.killedAt, getEliteRespawnMinutes(region)),
       lastLocationId: latest.item.kind === "zone" || latest.item.contentType === "zone" ? latest.item.id : null
     } : {})];
   }));

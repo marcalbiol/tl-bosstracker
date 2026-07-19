@@ -310,6 +310,12 @@ dialog input { width: 100%; height: 43px; padding: 0 11px; border: 1px solid #5d
 .invite-actions { display: flex; gap: 7px; }
 .invite-actions button, .management-dialog > button, .member-list button { padding: 8px 11px; border: 1px solid #64533a; background: #1a1d31; font: 600 11px var(--utility); }
 .invite-link { display: block; margin-top: 8px; overflow-wrap: anywhere; color: var(--muted); font-size: 11px; }
+.discord-integration { margin: 20px 0; padding: 14px; border: 1px solid #3d382e; background: #11131e; }
+.discord-integration h3 { margin-top: 0; }
+.discord-integration .alias-form { align-items: end; flex-wrap: wrap; }
+.discord-integration .alias-form label { width: 100%; color: var(--muted); font: 600 10px var(--utility); text-transform: uppercase; }
+.discord-integration .alias-form input { width: min(390px, 100%); }
+.discord-integration > button { margin-top: 10px; }
 .member-list { border-top: 1px solid #3a3747; }
 .member-list article { min-height: 54px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #3a3747; }
 .member-list article > span { min-width: 0; display: flex; flex: 1; align-items: center; gap: 8px; }

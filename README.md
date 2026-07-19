@@ -19,9 +19,9 @@ TL Boss Tracker is a shared respawn tracker for *Throne and Liberty*. It covers 
 
 | Category | Cycle | Scope |
 | --- | --- | --- |
-| Elite bosses | Confirmed 4 hours | One timer per territory, plus the last known boss location |
+| Elite bosses | 4 hours in Laslan and Stonegard; 6 in Talandre and Nix | One editable timer per territory, plus the last known boss location |
 | Normal bosses | Estimated 75 minutes to 3 hours | 30 open-world locations across Laslan, Stonegard, Talandre, and Nix |
-| Dungeon bosses | Confirmed 4 hours | 9 timers in a dedicated view |
+| Dungeon bosses | 6 hours by default | 9 editable timers in a dedicated view |
 
 Every timer begins as Unknown. A kill can be recorded immediately or with a manual kill time.
 
@@ -35,6 +35,7 @@ Every timer begins as Unknown. A kill can be recorded immediately or with a manu
 - Session activity history with actor profiles and sanitized timer summaries. Network and abuse-investigation metadata is not returned by the audit API.
 - Automatic visible-tab refresh, manual refresh cooldown, player-managed map overlays, timer resets, and manual kill-time entry.
 - Optional 10-minute sound/browser alerts with a scope of off, all, or elite-dungeon.
+- Per-session Discord incoming webhook notifications for timer changes and 10-minute/1-minute spawn warnings.
 
 ## Architecture
 
@@ -44,6 +45,7 @@ flowchart LR
     Browser -->|Discord OAuth and session APIs| Worker[Cloudflare Worker]
     Browser -->|GET/PATCH timer state| Worker
     Worker -->|Users, sessions, timers, sanitized audit| D1[(Cloudflare D1)]
+    Worker -->|Encrypted per-session incoming webhook| Discord[Discord channel]
     Worker -->|Opaque HttpOnly auth cookie| Browser
 ```
 
@@ -88,8 +90,15 @@ Copy `.dev.vars.example` to the ignored `.dev.vars` file and replace every place
 ```dotenv
 DISCORD_CLIENT_ID=your-discord-client-id
 DISCORD_CLIENT_SECRET=your-discord-client-secret
+DISCORD_WEBHOOK_ENCRYPTION_KEY=base64-encoded-32-byte-key
 SESSION_SECRET=replace-with-a-long-random-value
 APP_ORIGIN=http://localhost:8787
+```
+
+Generate the webhook encryption key with Node.js 22:
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 ```
 
 Configure the Discord application's OAuth redirect URL as `http://localhost:8787/api/auth/discord/callback`. Then apply and verify the local database before starting Wrangler:
@@ -101,6 +110,12 @@ npx wrangler dev
 ```
 
 Wrangler normally serves the complete application at `http://localhost:8787`.
+
+## Discord channel notifications
+
+Create an incoming webhook in the target Discord channel, then open **Session → Discord notifications** as the session owner and paste its URL. The Worker verifies the webhook, encrypts its bearer URL with AES-GCM, and never returns that URL to the browser again.
+
+The channel receives confirmed timer starts/updates, estimate changes, resets, and accepted timer suggestions. A minute cron also sends one 10-minute warning and one 1-minute warning for every active boss timer. Map overlays, location pins, member changes, and invites are intentionally excluded. Messages disable Discord mentions; each user controls delivery through their channel notification settings.
 
 ## Development workflow
 
@@ -133,7 +148,7 @@ The tests cover domain calculations, Discord authentication, session roles and m
 
 ## Production operations
 
-Production secrets belong in Cloudflare secret storage and must never be committed. A production environment needs the same four variables listed above with production values and an HTTPS `APP_ORIGIN`.
+Production secrets belong in Cloudflare secret storage and must never be committed. A production environment needs the same five variables listed above with production values and an HTTPS `APP_ORIGIN`. After explicit rollout approval, configure the new key with `npx wrangler secret put DISCORD_WEBHOOK_ENCRYPTION_KEY`; do not reuse `SESSION_SECRET`.
 
 A rollout checklist for Cloudflare, including how to create the first Discord-backed owner session and enter current timers manually, lives in [docs/cloudflare-production-rollout.md](C:/Users/marca/Desktop/boss-tracker/docs/cloudflare-production-rollout.md).
 
@@ -151,4 +166,4 @@ D1 stores Discord profiles and auth sessions in `discord_users` and `auth_sessio
 
 ## Disclaimer
 
-This community tool is not affiliated with NCSOFT or Amazon Games. Normal-boss intervals remain estimates; dungeon cycles stay on the confirmed four-hour timer; Laslan and Stonegard Elite territories default to the confirmed four-hour timer, while Talandre and Nix start at four hours but remain editable until the community confirms their cycle.
+This community tool is not affiliated with NCSOFT or Amazon Games. Normal-boss intervals remain estimates; dungeon timers default to six hours and remain editable; Laslan and Stonegard Elite territories use the confirmed four-hour timer, while Talandre and Nix start at six hours but remain editable until the community confirms their cycle.

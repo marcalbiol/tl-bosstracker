@@ -191,6 +191,7 @@ test("elite territories use editable respawn minutes, with Laslan defaulting to 
   assert.ok(Math.abs(laslanSaved["elite:laslan"].respawnAt - (Date.now() + 240 * 60_000)) < 5_000);
 
   app.document.querySelector('.region-button[data-region="talandre"]').click();
+  assert.equal(app.document.querySelector("#eliteMinutes").value, "360");
   app.document.querySelector("#eliteMinutes").value = "315";
   app.document.querySelector("#eliteMinutes").dispatchEvent(new app.window.Event("input", { bubbles: true }));
   app.document.querySelector("#eliteMinutes").dispatchEvent(new app.window.Event("change", { bubbles: true }));
@@ -239,21 +240,31 @@ test("manual dungeon times can be marked estimated in guest storage", async () =
   assert.equal(saved[101].estimated, true);
 });
 
-test("shows the dungeon respawn rule only for Syleus", async () => {
-  const app = await mount({ respond: async () => json({ error: "Unauthorized" }, 401) });
+test("uses editable six-hour dungeon timers in every region", async () => {
+  const storage = memoryStorage({
+    "tl-boss-tracker-session-mode": "guest",
+    "tl-boss-tracker-guest-v1": JSON.stringify({ 101: { id: 101, kind: "normal", respawnAt: null, respawnMinutes: 240 } })
+  });
+  const app = await mount({ storage, respond: async () => json({ error: "Unauthorized" }, 401) });
   await app.module.appReady;
-  app.document.querySelector("#guestLogin").click();
-  await tick();
   app.document.querySelector('[data-tracker="dungeon"]').click();
 
   const rule = app.document.querySelector("#timerRule");
   assert.equal(app.document.querySelector("#bossName").textContent, "Syleus");
+  assert.equal(app.document.querySelector("#normalMinutes").disabled, false);
+  assert.equal(app.document.querySelector("#normalMinutes").value, "360");
   assert.equal(rule.hidden, false);
-  assert.equal(rule.textContent, "Confirmed 4 hour respawn between bosses");
+  assert.equal(rule.textContent, "6 hour default · editable");
+  app.document.querySelector("#normalMinutes").value = "300";
+  app.document.querySelector("#normalMinutes").dispatchEvent(new app.window.Event("input", { bubbles: true }));
+  app.document.querySelector("#normalMinutes").dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  await tick();
+  assert.equal(JSON.parse(storage.getItem("tl-boss-tracker-guest-v1"))[101].respawnMinutes, 300);
 
-  app.document.querySelector('#dungeonBoard [data-id="102"]').click();
-  assert.equal(app.document.querySelector("#bossName").textContent, "Shadow Crypt");
-  assert.equal(rule.hidden, true);
+  app.document.querySelector('#dungeonBoard [data-id="107"]').click();
+  assert.equal(app.document.querySelector("#bossName").textContent, "Temple of Truth");
+  assert.equal(app.document.querySelector("#normalMinutes").value, "360");
+  assert.equal(rule.textContent, "6 hour default · editable");
 });
 
 test("manual normal boss times can be marked estimated in guest storage", async () => {
@@ -804,6 +815,50 @@ test("enforces reader, writer, and owner controls and runs owner member actions"
   assert.ok(owner.requests.some(({ path, options }) => path.endsWith("/member") && options.method === "DELETE"));
   assert.equal(owner.document.querySelector("#inviteLink").value, "");
   assert.equal(owner.document.querySelector("#copyInvite").hidden, true);
+});
+
+test("only owners can manage the session Discord webhook", async () => {
+  const reader = await mountRole("reader");
+  await reader.module.appReady;
+  reader.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(reader.requests.some(({ path }) => path === "/api/session/discord"), false);
+
+  let connected = false;
+  const owner = await mount({ respond: async (path, options = {}) => {
+    if (path === "/api/me") return json(active("owner"));
+    if (path === "/api/state") return json({});
+    if (path === "/api/session/members") return json({ members: [{ ...profile("owner"), role: "owner", canWrite: true }] });
+    if (path === "/api/session/discord" && !options.method) return json(connected
+      ? { connected: true, webhookName: "Boss Tracker", channelId: "987654321098765432" }
+      : { connected: false });
+    if (path === "/api/session/discord" && options.method === "PUT") {
+      connected = true;
+      assert.deepEqual(JSON.parse(options.body), { webhookUrl: "https://discord.com/api/webhooks/123/token-value" });
+      return json({ connected: true, webhookName: "Boss Tracker", channelId: "987654321098765432" });
+    }
+    if (path === "/api/session/discord" && options.method === "DELETE") {
+      connected = false;
+      return json({ connected: false });
+    }
+    throw new Error(`Unexpected Discord UI request: ${options.method || "GET"} ${path}`);
+  } });
+  await owner.module.appReady;
+  owner.document.querySelector("#switchSession").click();
+  await settle();
+  assert.equal(owner.document.querySelector("#discordWebhookUrl").type, "password");
+  assert.match(owner.document.querySelector("#discordWebhookStatus").textContent, /Not connected/);
+
+  owner.document.querySelector("#discordWebhookUrl").value = "https://discord.com/api/webhooks/123/token-value";
+  owner.document.querySelector("#discordWebhookForm").dispatchEvent(new owner.window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  assert.match(owner.document.querySelector("#discordWebhookStatus").textContent, /Boss Tracker/);
+  assert.equal(owner.document.querySelector("#disconnectDiscord").hidden, false);
+
+  owner.document.querySelector("#disconnectDiscord").click();
+  await settle();
+  assert.match(owner.document.querySelector("#discordWebhookStatus").textContent, /Not connected/);
+  assert.equal(owner.requests.filter(({ path }) => path === "/api/session/discord").length, 3);
 });
 
 test("restores a still-current owner invite after reloading", async () => {
